@@ -24,7 +24,13 @@ class TipoMembresia(db.Model):
     nombre          = db.Column(db.String(100), nullable=False)
     # estandar | promocion
     tipo            = db.Column(db.String(20), nullable=False, server_default="estandar")
+    # Cantidad de unidades que dura el plan, interpretada segun unidad_duracion
+    # (p.ej. duracion_meses=1 + unidad_duracion="dias" = un pase de un dia / visita).
+    # El nombre de la columna se conserva por compatibilidad con la base y el
+    # frontend ya existentes; dejo de significar "siempre meses" desde aqui.
     duracion_meses  = db.Column(db.Integer, nullable=False, default=1)
+    # dias | semanas | meses
+    unidad_duracion = db.Column(db.String(10), nullable=False, server_default="meses")
     precio          = db.Column(db.Numeric(10, 2), nullable=False)
     descripcion     = db.Column(db.Text, nullable=True)
     activo          = db.Column(db.Boolean, default=True, nullable=False)
@@ -66,6 +72,8 @@ class TipoMembresia(db.Model):
             "nombre":         self.nombre,
             "tipo":           self.tipo or "estandar",
             "duracion_meses": self.duracion_meses,
+            "unidad_duracion": self.unidad_duracion or "meses",
+            "etiqueta_duracion": self.etiqueta_duracion,
             "precio":         float(self.precio),
             "descripcion":    self.descripcion,
             "activo":         self.activo,
@@ -79,6 +87,28 @@ class TipoMembresia(db.Model):
         }
 
     # ── Vigencia de promociones ──────────────────────────────────────────────
+
+    # ── Duracion por unidad ──────────────────────────────────────────────────
+
+    @property
+    def etiqueta_duracion(self) -> str:
+        """Texto legible de la duracion, consistente entre web/movil/recibos."""
+        n = int(self.duracion_meses or 1)
+        u = self.unidad_duracion or "meses"
+        if u == "dias":
+            return "1 dia (visita)" if n == 1 else f"{n} dias"
+        if u == "semanas":
+            return "1 semana" if n == 1 else f"{n} semanas"
+        return "1 mes" if n == 1 else f"{n} meses"
+
+    def fecha_fin_desde(self, inicio):
+        """
+        Suma la duracion del plan a `inicio` (date o datetime), respetando
+        unidad_duracion. Unica fuente de verdad para esta cuenta: la usan
+        pagos.py, pagos_online.py y pagos_pendientes.py (via sumar_duracion).
+        """
+        from app.utils.duracion_membresia import sumar_duracion
+        return sumar_duracion(inicio, self.duracion_meses or 1, self.unidad_duracion or "meses")
 
     @property
     def caducada(self) -> bool:

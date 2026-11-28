@@ -1,7 +1,6 @@
 from flask import Blueprint, request, jsonify, g
 from flask_jwt_extended import jwt_required, get_jwt_identity
 from datetime import date, datetime, timedelta
-from dateutil.relativedelta import relativedelta
 from bson import ObjectId
 from bson.errors import InvalidId
 import math
@@ -140,8 +139,7 @@ def registrar_pago():
         #    día, la renovación y el conteo de días de la membresía arrancan
         #    desde esa fecha, no desde hoy.
         inicio   = fecha_pago_dt.date() if fecha_pago_dt else date.today()
-        duracion = int(tm.duracion_meses or 1)
-        fin      = inicio + relativedelta(months=duracion)
+        fin      = tm.fecha_fin_desde(inicio)
 
         # 7. Expirar membresía activa anterior (si existe) antes de crear la nueva
         #    El índice único en id_miembro impediría insertar si no se elimina/actualiza.
