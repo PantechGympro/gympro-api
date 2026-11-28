@@ -202,7 +202,7 @@ def enviar_recibo_membresia(id_gimnasio, *, numero, fecha_str, membresia_nombre,
         lineas_html=filas,
         total_label="TOTAL PAGADO",
         total=monto,
-        destinatario_label=(f"Miembro: <strong style=\'color:#f1f5f9\'>{nombre_miembro}</strong>" if nombre_miembro else None),
+        destinatario_label=(f"Miembro: <strong style=\'color:#f1f5f9\'>{nombre_miembro}</strong>" if (nombre_miembro and not es_visita) else None),
         pie_extra=pie,
     )
     destinatarios = [email_miembro, _owner_email(id_gimnasio)]

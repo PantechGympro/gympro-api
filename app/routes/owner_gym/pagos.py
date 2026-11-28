@@ -33,6 +33,13 @@ def registrar_pago():
     nueva), porque la inscripcion lleva un costo adicional que el staff
     captura a mano en cada cobro -- varia por promocion/negociacion y no
     es un precio fijo del catalogo de TipoMembresia.
+
+    id_miembro es OPCIONAL (pedido del gym, nov/2026 -- "Sin miembro /
+    General"): alguien que solo viene de visita y no va a inscribirse no
+    debe obligar al staff a elegir un miembro que no existe, mismo
+    criterio ya usado en ventas.py para el POS. Sin miembro no se crea
+    MiembroMembresia (no hay a quien darle seguimiento de vigencia/check-in);
+    el cobro queda registrado solo como Pago, con tipo_pago="visita".
     """
     try:
         mdb    = get_db()
@@ -40,10 +47,13 @@ def registrar_pago():
         gym_id = g.tenant_id
 
         # 1. Validaciones básicas
-        required = ["id_miembro", "id_membresia", "metodo_pago"]
+        required = ["id_membresia", "metodo_pago"]
         for field in required:
             if field not in data:
                 return jsonify({"error": f"Falta el campo {field}"}), 400
+
+        id_miembro_raw = data.get("id_miembro")
+        sin_miembro = id_miembro_raw in (None, "", "null")
 
         # 2. Validar TipoMembresia desde PG (id entero)
         try:
@@ -57,10 +67,12 @@ def registrar_pago():
         if not tm:
             return jsonify({"error": "Membresía no válida"}), 404
 
-        # 3. Validar Miembro en Mongo
-        miembro = Miembro.find_by_id(data["id_miembro"])
-        if not miembro:
-            return jsonify({"error": "Miembro no encontrado"}), 404
+        # 3. Validar Miembro en Mongo (si se mando uno -- ver nota de arriba)
+        miembro = None
+        if not sin_miembro:
+            miembro = Miembro.find_by_id(id_miembro_raw)
+            if not miembro:
+                return jsonify({"error": "Miembro no encontrado"}), 404
 
         # 4. Validar tarjeta
         if data["metodo_pago"] == "Tarjeta":
@@ -101,9 +113,12 @@ def registrar_pago():
         # 4b. Renovación vs. inscripción y primer pago -- la inscripción
         #     lleva un costo adicional que el staff teclea a mano (no un
         #     precio de catálogo), sumado al precio normal de la membresía.
-        tipo_pago = data.get("tipo_pago", "renovacion")
-        if tipo_pago not in ("renovacion", "inscripcion"):
-            return jsonify({"error": "tipo_pago inválido (usar renovacion o inscripcion)"}), 400
+        #     "visita" es el cobro Sin miembro: no es una renovacion (no hay
+        #     membresia previa) ni una inscripcion (no se va a dar de alta a
+        #     nadie), asi que se fuerza sin importar lo que mande el cliente.
+        tipo_pago = "visita" if sin_miembro else data.get("tipo_pago", "renovacion")
+        if tipo_pago not in ("renovacion", "inscripcion", "visita"):
+            return jsonify({"error": "tipo_pago inválido (usar renovacion, inscripcion o visita)"}), 400
 
         monto_membresia   = float(tm.precio)
         monto_inscripcion = 0.0
@@ -117,13 +132,14 @@ def registrar_pago():
         monto_total = monto_membresia + monto_inscripcion
 
         concepto = (
-            f"Inscripción y primer pago — {tm.nombre}" if tipo_pago == "inscripcion"
+            f"Visita — {tm.nombre}" if tipo_pago == "visita"
+            else f"Inscripción y primer pago — {tm.nombre}" if tipo_pago == "inscripcion"
             else f"Renovación de membresía — {tm.nombre}"
         )
 
         # 5. Crear el Pago con datos de PG TipoMembresia
         pago = Pago(
-            id_miembro=miembro._id,
+            id_miembro=(miembro._id if miembro else None),
             monto=monto_total,
             metodo_pago=data["metodo_pago"],
             concepto=concepto,
@@ -137,42 +153,47 @@ def registrar_pago():
 
         # 6. Calcular fechas -- si el staff indicó que el pago ocurrió en otro
         #    día, la renovación y el conteo de días de la membresía arrancan
-        #    desde esa fecha, no desde hoy.
+        #    desde esa fecha, no desde hoy. Se calculan tambien para "visita"
+        #    (solo para mostrar la vigencia en el recibo): sin miembro no hay
+        #    a quien darle seguimiento, asi que no se crea MiembroMembresia.
         inicio   = fecha_pago_dt.date() if fecha_pago_dt else date.today()
         fin      = tm.fecha_fin_desde(inicio)
 
-        # 7. Expirar membresía activa anterior (si existe) antes de crear la nueva
-        #    El índice único en id_miembro impediría insertar si no se elimina/actualiza.
-        mdb.miembro_membresia.update_many(
-            {"id_miembro": miembro._id, "estado": "Activa"},
-            {"$set": {"estado": "Expirada"}}
-        )
+        if miembro:
+            # 7. Expirar membresía activa anterior (si existe) antes de crear la nueva
+            #    El índice único en id_miembro impediría insertar si no se elimina/actualiza.
+            mdb.miembro_membresia.update_many(
+                {"id_miembro": miembro._id, "estado": "Activa"},
+                {"$set": {"estado": "Expirada"}}
+            )
 
-        # 8. Crear la nueva relación Miembro-Membresía (id_membresia = entero PG)
-        mm = MiembroMembresia(
-            id_miembro=miembro._id,
-            id_membresia=tm.id,
-            fecha_inicio=inicio.strftime('%Y-%m-%d'),
-            fecha_fin=fin.strftime('%Y-%m-%d'),
-            estado="Activa"
-        )
-        mm.save()
+            # 8. Crear la nueva relación Miembro-Membresía (id_membresia = entero PG)
+            mm = MiembroMembresia(
+                id_miembro=miembro._id,
+                id_membresia=tm.id,
+                fecha_inicio=inicio.strftime('%Y-%m-%d'),
+                fecha_fin=fin.strftime('%Y-%m-%d'),
+                estado="Activa"
+            )
+            mm.save()
 
-        # Si el miembro había pedido renovar desde su cuenta (pago por confirmar),
-        # este cobro es el que vale: se cancela esa solicitud para no dejar nada
-        # abierto ni poder activar/cobrar dos veces. No-bloqueante.
-        try:
-            cancelar_renovaciones_abiertas(
-                mdb, gym_id, miembro._id, "Pago registrado en recepción",
-                id_actor=int(get_jwt_identity()))
-        except Exception as e:
-            print(f"[pagos] No se pudo cerrar la solicitud pendiente: {e}")
+            # Si el miembro había pedido renovar desde su cuenta (pago por confirmar),
+            # este cobro es el que vale: se cancela esa solicitud para no dejar nada
+            # abierto ni poder activar/cobrar dos veces. No-bloqueante.
+            try:
+                cancelar_renovaciones_abiertas(
+                    mdb, gym_id, miembro._id, "Pago registrado en recepción",
+                    id_actor=int(get_jwt_identity()))
+            except Exception as e:
+                print(f"[pagos] No se pudo cerrar la solicitud pendiente: {e}")
 
         # -- Recibo por correo al miembro Y al propietario, mas bitacora de
         #    seguridad (misma peticion que ya cubre ventas.py: una renovacion
         #    antes no mandaba ningun correo en absoluto). No-bloqueante: un
         #    fallo de correo o de bitacora nunca debe deshacer el pago, que
-        #    ya quedo guardado arriba.
+        #    ya quedo guardado arriba. Sin miembro, el recibo igual se manda
+        #    (solo al propietario -- email_miembro=None, enviar_recibo_membresia
+        #    ya filtra destinatarios vacios) para que quede registro del cobro.
         try:
             enviar_recibo_membresia(
                 gym_id,
@@ -180,8 +201,8 @@ def registrar_pago():
                 fecha_str=pago.fecha_pago.strftime("%d/%m/%Y %H:%M"),
                 membresia_nombre=tm.nombre, monto=pago.monto, metodo_pago=pago.metodo_pago,
                 fecha_inicio_str=inicio.strftime("%d/%m/%Y"), fecha_fin_str=fin.strftime("%d/%m/%Y"),
-                nombre_miembro=getattr(miembro, "nombre", "") or "",
-                email_miembro=getattr(miembro, "email", None),
+                nombre_miembro=(getattr(miembro, "nombre", "") or "") if miembro else "Visita (sin miembro)",
+                email_miembro=(getattr(miembro, "email", None) if miembro else None),
                 tipo_pago=tipo_pago,
                 costo_inscripcion=(monto_inscripcion if tipo_pago == "inscripcion" else None),
             )
@@ -192,13 +213,18 @@ def registrar_pago():
             id_actor = int(get_jwt_identity())
         except (TypeError, ValueError):
             id_actor = None
+        accion_evento = (
+            "membresia.visita_cobrada" if tipo_pago == "visita"
+            else "membresia.inscripcion_manual" if tipo_pago == "inscripcion"
+            else "membresia.renovada"
+        )
         registrar_evento_transaccion(
-            "membresia.inscripcion_manual" if tipo_pago == "inscripcion" else "membresia.renovada",
+            accion_evento,
             id_usuario_actor=id_actor, id_gimnasio=gym_id,
             detalle={
                 "id_membresia": tm.id, "membresia_nombre": tm.nombre,
                 "monto": pago.monto, "metodo_pago": pago.metodo_pago,
-                "id_miembro": str(miembro._id) if miembro._id else None,
+                "id_miembro": str(miembro._id) if miembro else None,
                 "tipo_pago": tipo_pago,
                 "costo_inscripcion": (monto_inscripcion if tipo_pago == "inscripcion" else None),
             },
