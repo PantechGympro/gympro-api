@@ -102,15 +102,19 @@ def resolve_gym_id():
 # recalculan todo el modelo) sin límite. La interfaz ya ocultaba esas
 # pantallas, pero ocultar un botón no es control de acceso.
 from app.constants.roles import (  # noqa: E402
-    ROL_SUPERADMIN, ROL_PROPIETARIO, ROL_ADMINISTRADOR,
-    ROL_ENTRENADOR, ROL_RECEPCIONISTA,
+    ROL_SUPERADMIN, ROL_PROPIETARIO, ROL_ADMINISTRADOR, ROL_ENTRENADOR,
 )
 
 # Datos de negocio (ingresos, churn, RFM): solo dirección del gimnasio.
 ROLES_ANALITICA_NEGOCIO = (ROL_PROPIETARIO, ROL_ADMINISTRADOR, ROL_SUPERADMIN)
-# Recepción consulta el resumen de ingresos/afluencia, pero no lo recalcula.
-ROLES_ANALITICA_RECEPCION = ROLES_ANALITICA_NEGOCIO + (ROL_RECEPCIONISTA,)
 # Segmentación y progreso de miembros: también el entrenador (acotado a los suyos).
 ROLES_ANALITICA_ENTRENO = ROLES_ANALITICA_NEGOCIO + (ROL_ENTRENADOR,)
-# Lectura para todo el personal.
-ROLES_ANALITICA_PERSONAL = ROLES_ANALITICA_ENTRENO + (ROL_RECEPCIONISTA,)
+# Fix 10 (2026-11-28): Recepción ya NO tiene acceso a ninguna analítica de
+# IA -- ni al resumen de ingresos/afluencia (antes ROLES_ANALITICA_RECEPCION)
+# ni a la segmentación de clientes/predicción de peso (antes incluida en
+# ROLES_ANALITICA_PERSONAL). Pedido explícito del dueño del gimnasio: no
+# aporta a las funciones de mostrador de Recepción y ya lo ve Propietario/
+# Administrador/Entrenador. Se conservan los dos nombres como alias de sus
+# grupos base (sin ROL_RECEPCIONISTA) para no tener que tocar cada import.
+ROLES_ANALITICA_RECEPCION = ROLES_ANALITICA_NEGOCIO
+ROLES_ANALITICA_PERSONAL = ROLES_ANALITICA_ENTRENO
