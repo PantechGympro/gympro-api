@@ -11,6 +11,7 @@ from app.models.pago import Pago
 from app.models.miembro_membresia import MiembroMembresia
 from app.models.miembro import Miembro
 from app.models.pg.tipo_membresia import TipoMembresia
+from app.models.pg.gimnasio import Gimnasio
 from app.utils.tenant import require_tenant
 from app.utils.luhn import validar_luhn
 from app.utils.tenant import get_tenant_filter
@@ -19,6 +20,21 @@ from app.utils.security import require_role
 from app.constants.roles import ROL_PROPIETARIO, ROL_ADMINISTRADOR, ROL_RECEPCIONISTA
 
 pagos_bp = Blueprint("pagos", __name__)
+
+
+def _fecha_apertura_gimnasio(gym_id):
+    """Fecha mas antigua en la que puede registrarse un pago en esta
+    sucursal (Fix 4 -- pedido del dueño: el pago no debe poder fecharse
+    antes de que la sucursal abriera). Usa `fecha_apertura` (editable, ver
+    owner_gym/owner_profile.py y owner_gym/sucursales.py) y, si una
+    sucursal vieja aun no la tiene capturada, cae a `created_at` -- nunca
+    None, para que la validacion de abajo siempre tenga con que comparar."""
+    gym = Gimnasio.query.get(gym_id)
+    if not gym:
+        return None
+    if gym.fecha_apertura:
+        return gym.fecha_apertura
+    return gym.created_at.date() if gym.created_at else None
 
 @pagos_bp.route("/api/pagos", methods=["POST"])
 @jwt_required()
@@ -109,6 +125,11 @@ def registrar_pago():
                 return jsonify({"error": "Fecha de pago inválida"}), 400
             if fecha_pago_dt.date() > date.today():
                 return jsonify({"error": "La fecha del pago no puede ser futura"}), 400
+            fecha_min = _fecha_apertura_gimnasio(gym_id)
+            if fecha_min and fecha_pago_dt.date() < fecha_min:
+                return jsonify({
+                    "error": f"La fecha del pago no puede ser anterior a la apertura de la sucursal ({fecha_min.strftime('%d/%m/%Y')})",
+                }), 400
 
         # 4b. Renovación vs. inscripción y primer pago -- la inscripción
         #     lleva un costo adicional que el staff teclea a mano (no un
@@ -329,6 +350,11 @@ def editar_pago(id_pago):
                 return jsonify({"error": "Fecha de pago inválida"}), 400
             if fecha_nueva_dt.date() > date.today():
                 return jsonify({"error": "La fecha del pago no puede ser futura"}), 400
+            fecha_min = _fecha_apertura_gimnasio(gym_id)
+            if fecha_min and fecha_nueva_dt.date() < fecha_min:
+                return jsonify({
+                    "error": f"La fecha del pago no puede ser anterior a la apertura de la sucursal ({fecha_min.strftime('%d/%m/%Y')})",
+                }), 400
             cambios["fecha_pago"] = fecha_nueva_dt
 
         if not cambios:
