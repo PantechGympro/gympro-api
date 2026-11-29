@@ -408,7 +408,13 @@ def complete_workout():
             unidad_ej     = (ej.get("unidad") or "kg")
             modo_carga_ej = (ej.get("modoCarga") or "total")
             peso_barra_ej = str(ej.get("pesoBarra") or "")
-            series = []
+            series  = []
+            vol_ej  = 0.0  # volumen de ESTE ejercicio (no solo el de la sesion
+                           # completa) -- lo necesita el desglose por grupo
+                           # muscular / mapa 2D (Fix 11, retro de Miguel
+                           # 29/nov): un dia puede combinar varios grupos
+                           # (p.ej. Pecho + Espalda) y antes todo el volumen
+                           # de la sesion se atribuia a un unico grupo.
             for s in (ej.get("series") or []):
                 rep_raw  = s.get("repeticiones")
                 peso_raw = s.get("peso")
@@ -431,6 +437,7 @@ def complete_workout():
                 })
                 total_series += 1
                 volumen      += vol
+                vol_ej       += vol
             if ej.get("nombre"):
                 ejercicios.append({
                     "nombre":     str(ej.get("nombre")),
@@ -438,6 +445,7 @@ def complete_workout():
                     "modoCarga":  modo_carga_ej,
                     "pesoBarra":  peso_barra_ej,
                     "series":     series,
+                    "volumen":    round(vol_ej, 1),
                     "completado": True,
                 })
 
@@ -720,25 +728,55 @@ def workouts_por_grupo():
             desde = datetime.now() - timedelta(days=dias)
             filtro["fecha"] = {"$gte": desde}
 
-        acumulado = {}
-        for w in mdb.entrenamientos_realizados.find(filtro).sort("fecha", -1):
-            # El grupo se toma del entrenamiento y, si no viene, del nombre del
-            # día de la rutina ("Mi Rutina - piernas").
-            crudo = w.get("grupo_muscular") or w.get("nombre_rutina") or ""
-            grupo = _canon_grupo(crudo)
-
-            g_acc = acumulado.setdefault(grupo, {
+        def _acc(grupo):
+            return acumulado.setdefault(grupo, {
                 "grupo": grupo, "sesiones": 0, "series": 0,
                 "volumen": 0.0, "ultima_fecha": None,
             })
-            g_acc["sesiones"] += 1
-            g_acc["series"]   += int(w.get("total_series") or 0)
-            g_acc["volumen"]  += float(w.get("volumen_total") or 0)
 
-            f = w.get("fecha")
-            if isinstance(f, datetime):
-                iso = f.strftime('%Y-%m-%d')
-                if not g_acc["ultima_fecha"] or iso > g_acc["ultima_fecha"]:
+        acumulado = {}
+        for w in mdb.entrenamientos_realizados.find(filtro).sort("fecha", -1):
+            f   = w.get("fecha")
+            iso = f.strftime('%Y-%m-%d') if isinstance(f, datetime) else None
+
+            # Desglose por ejercicio (Fix 11, retro de Miguel 29/nov): un día
+            # de rutina puede combinar varios grupos musculares distintos
+            # (p.ej. Pecho + Espalda en el mismo día, ver "Agregar grupo
+            # muscular al día" en el creador) y antes TODO el volumen de la
+            # sesión se atribuía a un único grupo (el del día completo), así
+            # que el mapa 2D solo iluminaba uno de los dos aunque se hubiera
+            # entrenado ambos. Ahora, si el registro trae volumen calculado
+            # por ejercicio (ver complete_workout), cada ejercicio aporta su
+            # propio volumen a SU propio grupo. Los registros viejos (antes
+            # de este fix, sin "volumen" por ejercicio) siguen el camino de
+            # respaldo: todo el volumen de la sesión a un solo grupo
+            # canónico, igual que antes.
+            ejercicios_w   = w.get("ejercicios") or []
+            tiene_desglose = any(ej.get("volumen") is not None for ej in ejercicios_w)
+
+            if tiene_desglose:
+                grupos_sesion = set()
+                for ej in ejercicios_w:
+                    crudo = ej.get("grupo") or w.get("grupo_muscular") or w.get("nombre_rutina") or ""
+                    grupo = _canon_grupo(crudo)
+                    g_acc = _acc(grupo)
+                    g_acc["series"]   += len(ej.get("series") or [])
+                    g_acc["volumen"]  += float(ej.get("volumen") or 0)
+                    if iso and (not g_acc["ultima_fecha"] or iso > g_acc["ultima_fecha"]):
+                        g_acc["ultima_fecha"] = iso
+                    grupos_sesion.add(grupo)
+                # Una sesión que tocó 2 grupos cuenta como 1 sesión para
+                # CADA grupo que de verdad trabajó, no 1 sesión repartida.
+                for grupo in grupos_sesion:
+                    _acc(grupo)["sesiones"] += 1
+            else:
+                crudo = w.get("grupo_muscular") or w.get("nombre_rutina") or ""
+                grupo = _canon_grupo(crudo)
+                g_acc = _acc(grupo)
+                g_acc["sesiones"] += 1
+                g_acc["series"]   += int(w.get("total_series") or 0)
+                g_acc["volumen"]  += float(w.get("volumen_total") or 0)
+                if iso and (not g_acc["ultima_fecha"] or iso > g_acc["ultima_fecha"]):
                     g_acc["ultima_fecha"] = iso
 
         grupos = sorted(acumulado.values(), key=lambda x: -x["volumen"])
