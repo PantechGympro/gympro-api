@@ -614,6 +614,11 @@ _GRUPOS_CANONICOS = {
     "pierna": "Piernas", "piernas": "Piernas", "cuadriceps": "Piernas",
     "cuadricep": "Piernas", "femoral": "Piernas", "gluteo": "Piernas",
     "gluteos": "Piernas", "pantorrilla": "Piernas", "pantorrillas": "Piernas",
+    # "Isquiotibiales" (hamstrings) faltaba aquí -- quedaba en "General" y
+    # nunca iluminaba la región Piernas del mapa muscular 2D ni sumaba a su
+    # logro por volumen, aunque es una opcion real del catalogo de grupos
+    # musculares (Fix 6, retro de Miguel 28/nov).
+    "isquiotibial": "Piernas", "isquiotibiales": "Piernas",
     "pecho": "Pecho", "pectoral": "Pecho", "pectorales": "Pecho",
     "espalda": "Espalda", "dorsal": "Espalda", "dorsales": "Espalda",
     "hombro": "Hombros", "hombros": "Hombros", "deltoides": "Hombros",
