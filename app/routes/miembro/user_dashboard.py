@@ -354,6 +354,44 @@ def complete_workout():
         import re as _re
         LB_A_KG = 0.453592
 
+        # "Modo de carga" (ver utils/peso.js / utils/peso.ts en web y mobile):
+        # el peso de un ejercicio puede ser "total" o "por_lado" (lo que se
+        # carga de CADA lado de una barra, sin contar la barra). En ese
+        # segundo caso el volumen real debe calcularse sobre
+        # peso_por_lado*2 + peso_de_la_barra (20kg/45lb por defecto), no
+        # sobre el valor crudo que el socio tecleó -- si no, el volumen
+        # guardado (y todo lo que depende de él: dashboard, logros,
+        # desglose por grupo muscular) queda subestimado para estos
+        # ejercicios.
+        BARRA_DEFAULT_KG = 20
+        BARRA_DEFAULT_LB = 45
+
+        def _peso_barra_por_defecto(unidad):
+            return BARRA_DEFAULT_LB if str(unidad).lower().startswith("lb") else BARRA_DEFAULT_KG
+
+        def _peso_total_lista(valor, modo_carga, peso_barra, unidad):
+            if valor in (None, ""):
+                return valor
+            if modo_carga != "por_lado":
+                return valor
+            try:
+                barra = float(peso_barra)
+            except (TypeError, ValueError):
+                barra = _peso_barra_por_defecto(unidad)
+            partes = []
+            for tok in str(valor).split(","):
+                t = tok.strip()
+                if t == "":
+                    partes.append(t)
+                    continue
+                try:
+                    n = float(t)
+                except ValueError:
+                    partes.append(t)
+                    continue
+                partes.append(str(round(n * 2 + barra, 1)))
+            return ",".join(partes)
+
         def _nums(v):
             out = []
             for part in str(v if v is not None else "").replace(";", ",").split(","):
@@ -367,7 +405,9 @@ def complete_workout():
         volumen      = 0.0
         ejercicios   = []
         for ej in (data.get("ejercicios") or []):
-            unidad_ej = (ej.get("unidad") or "kg")
+            unidad_ej     = (ej.get("unidad") or "kg")
+            modo_carga_ej = (ej.get("modoCarga") or "total")
+            peso_barra_ej = str(ej.get("pesoBarra") or "")
             series = []
             for s in (ej.get("series") or []):
                 rep_raw  = s.get("repeticiones")
@@ -375,7 +415,8 @@ def complete_workout():
                 unidad   = (s.get("unidad") or unidad_ej or "kg")
                 factor   = LB_A_KG if str(unidad).lower().startswith("lb") else 1.0
                 reps_l   = _nums(rep_raw)
-                peso_kg  = [p * factor for p in _nums(peso_raw)]
+                peso_real = _peso_total_lista(peso_raw, modo_carga_ej, peso_barra_ej, unidad)
+                peso_kg  = [p * factor for p in _nums(peso_real)]
                 if reps_l and peso_kg:
                     if len(reps_l) == len(peso_kg):
                         vol = sum(r * p for r, p in zip(reps_l, peso_kg))
@@ -394,6 +435,8 @@ def complete_workout():
                 ejercicios.append({
                     "nombre":     str(ej.get("nombre")),
                     "grupo":      str(ej.get("grupo") or ""),
+                    "modoCarga":  modo_carga_ej,
+                    "pesoBarra":  peso_barra_ej,
                     "series":     series,
                     "completado": True,
                 })

@@ -1136,8 +1136,14 @@ def get_routines():
                         'sets':          f"{ej.get('series', '')}x{ej.get('repeticiones', '')}",
                         'rest':          ej.get("notas") or '60s',
                         'day':           dia.get("dia_semana") or '',
-                        'muscleGroup':   dia.get("grupo_muscular") or '',
+                        # El grupo muscular se define por ejercicio (un día puede
+                        # trabajar 2+ grupos); se cae al del día solo por datos
+                        # viejos que aún no lo tuvieran a nivel ejercicio.
+                        'muscleGroup':   ej.get("grupo_muscular") or dia.get("grupo_muscular") or '',
                         'peso':          ej.get("peso") or '',
+                        'unidad':        ej.get("unidad") or 'kg',
+                        'modoCarga':     ej.get("modo_carga") or 'total',
+                        'pesoBarra':     ej.get("peso_barra") or '',
                         'imagenes':      imagenes,
                         'video':         video,
                         'instrucciones': instrucciones,
@@ -1221,6 +1227,11 @@ def create_routine():
                     "peso":             str(ej.get('peso', '') or ''),
                     "grupo_muscular":   ej.get('muscleGroup', '') or day_data.get('muscleGroup', '') or '',
                     "unidad":           (ej.get('unidad') or 'kg'),
+                    # modo_carga: "total" (el peso ya es lo que se levanta) o
+                    # "por_lado" (lo cargado a cada lado de una barra); peso_barra
+                    # solo aplica en ese segundo caso (vacío = usar el estándar).
+                    "modo_carga":       (ej.get('modoCarga') or 'total'),
+                    "peso_barra":       str(ej.get('pesoBarra', '') or ''),
                     "notas":            ej.get('notes', ''),
                     "imagenes":         [img for img in ej.get('imagenes', []) if img][:3],
                     "video":            ej.get('video') or None,
@@ -1320,6 +1331,8 @@ def get_routine_detail(routine_id):
                         'peso':        ej.get('peso', ''),
                         'muscleGroup': ej.get('grupo_muscular', '') or dia.get('grupo_muscular', ''),
                         'unidad':      ej.get('unidad', 'kg'),
+                        'modoCarga':   ej.get('modo_carga', 'total'),
+                        'pesoBarra':   ej.get('peso_barra', ''),
                         'notes':       ej.get('notas', ''),
                         'imagenes':    ej.get('imagenes', []),
                         'video':       ej.get('video', ''),
@@ -1403,6 +1416,8 @@ def update_routine(routine_id):
                     'peso':             str(ej.get('peso', '') or ''),
                     'grupo_muscular':   ej.get('muscleGroup', '') or day_data.get('muscleGroup', '') or '',
                     'unidad':           (ej.get('unidad') or 'kg'),
+                    'modo_carga':       (ej.get('modoCarga') or 'total'),
+                    'peso_barra':       str(ej.get('pesoBarra', '') or ''),
                     'notas':            ej.get('notes', ''),
                     'imagenes':         [img for img in ej.get('imagenes', []) if img][:3],
                     'video':            ej.get('video') or None,
