@@ -650,18 +650,18 @@ def _aplicar_membresia(tx: TransaccionPago, meta: dict) -> None:
         mdb.miembro_membresia.update_one(
             {"_id": activa["_id"]}, {"$set": {"estado": "Vencida"}})
 
-    duracion = tm.duracion_meses or 1
+    fecha_fin_calc = tm.fecha_fin_desde(fecha_inicio)
     mdb.miembro_membresia.insert_one({
         "id_miembro":   miembro["_id"],
         "id_membresia": tm.id,
         "fecha_inicio": fecha_inicio,
-        "fecha_fin":    fecha_inicio + timedelta(days=duracion * 30),
+        "fecha_fin":    fecha_fin_calc,
         "estado":       "Activa",
     })
 
     proveedor = tx.proveedor.value if hasattr(tx.proveedor, "value") else tx.proveedor
     metodo_pago_str = "PayPal" if proveedor == "paypal" else "Mercado Pago"
-    fecha_fin_nueva = fecha_inicio + timedelta(days=duracion * 30)
+    fecha_fin_nueva = fecha_fin_calc
     mdb.pagos.insert_one({
         "id_miembro":  miembro["_id"],
         "id_gimnasio": tx.id_gimnasio,

@@ -234,6 +234,11 @@ def register_gym():
             email_contacto = gym_email,
             telefono       = gym_data.get("telefono", ""),
             tipo_gimnasio  = gym_tipo,
+            # Fix 5: fecha de apertura explicita, igual a la fecha de alta
+            # por defecto (el dueño la puede corregir despues desde "Perfil
+            # del Gym" si el negocio ya operaba antes de registrarse aqui).
+            # Sirve de piso para fecha_pago -- ver owner_gym/pagos.py.
+            fecha_apertura = ahora.date(),
             configuracion  = {
                 "etiqueta_sesion": tipo_config["etiqueta_sesion"],
                 "modulos":         tipo_config["modulos"],

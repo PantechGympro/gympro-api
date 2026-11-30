@@ -73,6 +73,14 @@ class Gimnasio(db.Model):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+    # Fecha de apertura de ESTA sucursal (migracion 044) -- editable, y
+    # deliberadamente DISTINTA de created_at (fecha tecnica e inmutable del
+    # INSERT). Sirve de piso para fecha_pago: un cobro no puede registrarse
+    # con fecha anterior a que la sucursal abriera (ver
+    # owner_gym/pagos.py::_fecha_apertura_gimnasio). Nullable porque las filas
+    # viejas la traen por backfill de la migracion; el codigo que la lee
+    # siempre cae a created_at si viene vacia.
+    fecha_apertura     = db.Column(db.Date, nullable=True)
 
     # FK hacia Organizacion (organizaciones.id) — HU-41 / SCRUM-212.
     # NOT NULL: la migración 017 garantiza que todo gimnasio existente
@@ -157,4 +165,6 @@ class Gimnasio(db.Model):
             "id_organizacion":       self.id_organizacion,
             "es_sucursal_principal": self.es_sucursal_principal,
             "created_at":            self.created_at.isoformat() if self.created_at else None,
+            "fecha_apertura":        (self.fecha_apertura or (self.created_at.date() if self.created_at else None)).isoformat()
+                                      if (self.fecha_apertura or self.created_at) else None,
         }

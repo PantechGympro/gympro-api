@@ -485,6 +485,8 @@ def rutinas_asignadas():
                         # necesita la unidad para convertir libras a kilos.
                         "grupo":           e.get("grupo_muscular", ""),
                         "unidad":          e.get("unidad", "kg"),
+                        "modoCarga":       e.get("modo_carga", "total"),
+                        "pesoBarra":       e.get("peso_barra", ""),
                         "notas":           e.get("notas", ""),
                         "instrucciones":   inst,
                         "imagenes":        imgs,

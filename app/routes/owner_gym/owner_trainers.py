@@ -8,11 +8,16 @@ Endpoints:
     PATCH /api/owner_gym/staff/<id>/toggle  Activar / desactivar
     POST /api/owner_gym/staff/trasladar     Mover staff a otra sucursal
 """
+from datetime import datetime
+
+from bson import ObjectId
+from bson.errors import InvalidId
 from flask import Blueprint, jsonify, request, g
 from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
 from werkzeug.security import generate_password_hash
 
 from app.extensions import db
+from app.mongo import get_db
 from app.models.pg.usuario   import Usuario
 from app.models.pg.rol        import Rol
 from app.models.pg.gimnasio   import Gimnasio
@@ -393,3 +398,97 @@ def trasladar_staff():
         "ids_usuario": [u.id for u in usuarios],
         "sucursal_destino": {"id": gym_destino.id, "nombre": gym_destino.nombre},
     }), 200
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  CERTIFICACIONES DE ENTRENADORES — validación por Administrador/Propietario
+#  (Fix 9, retro de Miguel 28/nov): el Entrenador sube su certificación desde
+#  su propio perfil (trainer_routes.py) y nace en estado "pendiente"; aquí es
+#  donde un Administrador o Propietario la aprueba o rechaza antes de que se
+#  muestre como validada. Evita que un certificado falso o truqueado se dé
+#  por bueno con solo subirlo.
+# ─────────────────────────────────────────────────────────────────────────────
+
+_ESTADOS_CERT = ("pendiente", "aprobada", "rechazada")
+
+
+@owner_trainers_bp.route("/staff/certificaciones", methods=["GET"])
+@jwt_required()
+@require_role("owner_gym", "Administrador")
+@require_tenant
+def listar_certificaciones_staff():
+    """
+    Certificaciones de los entrenadores de ESTA sucursal, para revisión.
+
+    Query: estado = pendiente|aprobada|rechazada (opcional; sin filtro trae
+    las tres, más recientes primero).
+    """
+    mdb    = get_db()
+    gym_id = g.tenant_id
+
+    estado_filtro = (request.args.get("estado") or "").strip().lower()
+    query = {"id_gimnasio_pg": gym_id}
+    if estado_filtro in _ESTADOS_CERT:
+        query["estado"] = estado_filtro
+
+    certs = list(mdb.certificaciones_entrenador.find(query).sort("_id", -1))
+
+    ids_entrenadores = {c["id_entrenador_pg"] for c in certs}
+    usuarios = (
+        {u.id: u for u in Usuario.query.filter(Usuario.id.in_(ids_entrenadores)).all()}
+        if ids_entrenadores else {}
+    )
+
+    out = []
+    for c in certs:
+        u = usuarios.get(c.get("id_entrenador_pg"))
+        out.append({
+            "id":             str(c["_id"]),
+            "id_entrenador":  c.get("id_entrenador_pg"),
+            "entrenador":     u.nombre if u else "—",
+            "email":          u.email if u else "",
+            "nombre":         c.get("nombre", ""),
+            "emisor":         c.get("emisor", ""),
+            "anio":           c.get("anio", ""),
+            "archivo":        c.get("archivo") or c.get("url_archivo", ""),
+            "nombre_archivo": c.get("nombre_archivo", ""),
+            "estado":         c.get("estado", "pendiente"),
+        })
+
+    return jsonify({"success": True, "certificaciones": out}), 200
+
+
+@owner_trainers_bp.route("/staff/certificaciones/<cert_id>", methods=["PATCH"])
+@jwt_required()
+@require_role("owner_gym", "Administrador")
+@require_tenant
+def revisar_certificacion_staff(cert_id):
+    """Aprueba o rechaza la certificación de un entrenador de esta sucursal."""
+    data   = request.get_json() or {}
+    estado = (data.get("estado") or "").strip().lower()
+    if estado not in ("aprobada", "rechazada"):
+        return jsonify({"success": False, "message": "estado debe ser 'aprobada' o 'rechazada'"}), 400
+
+    try:
+        oid = ObjectId(cert_id)
+    except InvalidId:
+        return jsonify({"success": False, "message": "id inválido"}), 400
+
+    mdb    = get_db()
+    gym_id = g.tenant_id
+
+    # Scoped al tenant: un Administrador de otra sucursal no puede revisar
+    # certificaciones que no son de su gimnasio aunque adivine el id.
+    cert = mdb.certificaciones_entrenador.find_one({"_id": oid, "id_gimnasio_pg": gym_id})
+    if not cert:
+        return jsonify({"success": False, "message": "Certificación no encontrada"}), 404
+
+    mdb.certificaciones_entrenador.update_one(
+        {"_id": oid},
+        {"$set": {
+            "estado":         estado,
+            "revisado_por":   int(get_jwt_identity()),
+            "fecha_revision": datetime.now(),
+        }},
+    )
+    return jsonify({"success": True, "message": "Certificación actualizada"}), 200

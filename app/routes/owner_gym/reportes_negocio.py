@@ -39,7 +39,7 @@ from app.models.pg.tipo_membresia import TipoMembresia
 from app.utils.tenant import require_tenant
 from app.utils.security import require_role, require_funcion_plan
 from app.utils.alcance import usuario_tiene_alcance, sucursales_de_administrador
-from app.constants.roles import normalizar_rol, ROL_ADMINISTRADOR
+from app.constants.roles import normalizar_rol, ROL_ADMINISTRADOR, ROL_PROPIETARIO, ROL_RECEPCIONISTA
 
 reportes_negocio_bp = Blueprint("reportes_negocio", __name__)
 
@@ -239,11 +239,17 @@ def _resolver_gimnasio_objetivo():
     if not mi_gym or not destino or destino.id_organizacion != mi_gym.id_organizacion:
         return None, (jsonify({"msg": "Sucursal no encontrada"}), 404)
 
-    claims = get_jwt()
-    if normalizar_rol(claims.get("role")) == ROL_ADMINISTRADOR:
+    claims   = get_jwt()
+    rol_actual = normalizar_rol(claims.get("role"))
+    if rol_actual == ROL_ADMINISTRADOR:
         actor_id = int(get_jwt_identity())
         if not usuario_tiene_alcance(actor_id, [ROL_ADMINISTRADOR], id_gimnasio_objetivo=pedido):
             return None, (jsonify({"msg": "No tienes asignada esa sucursal"}), 403)
+    elif rol_actual != ROL_PROPIETARIO:
+        # Cualquier otro rol con acceso a este endpoint (p. ej. Recepcionista)
+        # solo puede operar sobre su propia sucursal -- a diferencia del
+        # Propietario, no tiene alcance sobre el resto de la organización.
+        return None, (jsonify({"msg": "No tienes asignada esa sucursal"}), 403)
     # Propietario: cualquier sucursal de su propia organización es válida
     # (ya verificado arriba con destino.id_organizacion == mi_gym.id_organizacion).
 
@@ -252,7 +258,7 @@ def _resolver_gimnasio_objetivo():
 
 @reportes_negocio_bp.route("/reportes/sucursales", methods=["GET"])
 @jwt_required()
-@require_role("owner_gym", "Administrador")
+@require_role("owner_gym", "Administrador", "Recepcionista")
 @require_tenant
 def sucursales_disponibles_reporte():
     """
@@ -266,12 +272,18 @@ def sucursales_disponibles_reporte():
     if not mi_gym:
         return jsonify([]), 200
 
-    claims = get_jwt()
-    if normalizar_rol(claims.get("role")) == ROL_ADMINISTRADOR:
+    claims     = get_jwt()
+    rol_actual = normalizar_rol(claims.get("role"))
+    if rol_actual == ROL_ADMINISTRADOR:
         ids = sucursales_de_administrador(int(get_jwt_identity()))
         # in_([]) es válido en SQLAlchemy -- genera un WHERE que no
         # devuelve filas, sin necesitar un caso especial para la lista vacía.
         q = Gimnasio.query.filter(Gimnasio.id.in_(ids))
+    elif rol_actual == ROL_RECEPCIONISTA:
+        # La Recepcionista no tiene alcance multi-sucursal como el
+        # Administrador (HU-42) -- solo puede reportar su propia sucursal.
+        # El frontend oculta el selector cuando esto devuelve 1 sola fila.
+        q = Gimnasio.query.filter_by(id=g.tenant_id)
     else:
         q = Gimnasio.query.filter_by(id_organizacion=mi_gym.id_organizacion)
 
@@ -284,7 +296,7 @@ def sucursales_disponibles_reporte():
 
 @reportes_negocio_bp.route("/reportes/opciones", methods=["GET"])
 @jwt_required()
-@require_role("owner_gym", "Administrador")
+@require_role("owner_gym", "Administrador", "Recepcionista")
 @require_tenant
 def opciones_reporte():
     """Años con datos y catálogo de secciones, para armar el formulario."""
@@ -656,7 +668,7 @@ def metricas_comparativas_sucursales():
 
 @reportes_negocio_bp.route("/reportes/pdf", methods=["GET"])
 @jwt_required()
-@require_role("owner_gym", "Administrador")
+@require_role("owner_gym", "Administrador", "Recepcionista")
 @require_tenant
 @require_funcion_plan("reportes_pdf")  # SCRUM-224
 def reporte_pdf():

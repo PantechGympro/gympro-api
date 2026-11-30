@@ -9,6 +9,7 @@ from flask import Blueprint, jsonify, request, g
 from flask_jwt_extended import jwt_required
 from app.extensions import db
 from app.models.pg.tipo_membresia import TipoMembresia
+from app.utils.duracion_membresia import UNIDADES_VALIDAS
 from app.utils.tenant import require_tenant
 
 membresias_bp = Blueprint("membresias", __name__)
@@ -66,6 +67,10 @@ def crear_membresia():
     except (TypeError, ValueError):
         return jsonify({"error": "El campo 'duracion_meses' debe ser un entero >= 1"}), 400
 
+    unidad_duracion = (data.get("unidad_duracion") or "meses").lower().strip()
+    if unidad_duracion not in UNIDADES_VALIDAS:
+        return jsonify({"error": f"unidad_duracion debe ser una de: {', '.join(UNIDADES_VALIDAS)}"}), 400
+
     existente = TipoMembresia.query.filter_by(id_gimnasio=id_gimnasio, nombre=nombre).first()
     if existente:
         return jsonify({"error": f"Ya existe una membresia con nombre '{nombre}'"}), 409
@@ -74,6 +79,7 @@ def crear_membresia():
         id_gimnasio=id_gimnasio,
         nombre=nombre,
         duracion_meses=duracion_meses,
+        unidad_duracion=unidad_duracion,
         precio=precio,
         descripcion=data.get("descripcion"),
         activo=bool(data.get("activo", True)),
@@ -117,6 +123,12 @@ def actualizar_membresia(membresia_id):
             m.duracion_meses = int(data["duracion_meses"])
         except (TypeError, ValueError):
             return jsonify({"error": "duracion_meses invalido"}), 400
+
+    if "unidad_duracion" in data:
+        u = (data["unidad_duracion"] or "meses").lower().strip()
+        if u not in UNIDADES_VALIDAS:
+            return jsonify({"error": f"unidad_duracion debe ser una de: {', '.join(UNIDADES_VALIDAS)}"}), 400
+        m.unidad_duracion = u
 
     if "descripcion" in data:
         m.descripcion = data["descripcion"]

@@ -29,6 +29,8 @@ def _build_routine_dict(db, rutina_doc):
                 "peso": ej.get("peso", ""),
                 "grupo": ej.get("grupo_muscular", ""),
                 "unidad": ej.get("unidad", "kg"),
+                "modoCarga": ej.get("modo_carga", "total"),
+                "pesoBarra": ej.get("peso_barra", ""),
                 "notas": ej.get("notas", ""),
                 "orden": ej.get("orden", 0)
             })
@@ -68,6 +70,8 @@ def _build_ej_doc(dia_id, ej_idx, ed):
         "peso":             str(ed.get('peso', '') or ''),
         "grupo_muscular":   ed.get('grupo', '') or '',
         "unidad":           (ed.get('unidad') or 'kg'),
+        "modo_carga":       (ed.get('modoCarga') or 'total'),
+        "peso_barra":       str(ed.get('pesoBarra', '') or ''),
         "orden":            ej_idx,
     }
 
