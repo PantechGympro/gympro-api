@@ -165,6 +165,13 @@ def enviar_recibo_membresia(id_gimnasio, *, numero, fecha_str, membresia_nombre,
     catalogo -- del primer pago de la membresia en si.
     """
     es_inscripcion = tipo_pago == "inscripcion" and costo_inscripcion is not None
+    # Fix 2 (sin_miembro/"visita"): nombre_miembro llega como el literal
+    # "Visita (sin miembro)" (ver owner_gym/pagos.py), asi que el recibo no
+    # debe mostrarlo como si fuera el nombre real de un socio -- de ahi el
+    # "and not es_visita" en destinatario_label, mas abajo. NameError
+    # preexistente detectado por el CI (flake8 F821): esta bandera nunca se
+    # habia definido.
+    es_visita = tipo_pago == "visita"
     if es_inscripcion:
         monto_membresia_calc = monto - costo_inscripcion
         filas = f"""<tr>
