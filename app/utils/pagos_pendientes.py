@@ -21,6 +21,8 @@ from datetime import datetime, timedelta, timezone
 
 from bson import ObjectId
 
+from app.utils.duracion_membresia import sumar_duracion
+
 from app.constants.roles import (
     ROL_PROPIETARIO, ROL_ADMINISTRADOR, ROL_RECEPCIONISTA, normalizar_rol,
 )
@@ -147,7 +149,8 @@ def notificar_miembro(db, id_gimnasio, id_miembro_pg, tipo, titulo, mensaje,
 
 # ── Renovación de membresía ──────────────────────────────────────────────────
 def activar_renovacion(mdb, id_gimnasio, miembro, *, id_membresia, nombre, duracion_meses,
-                       monto, metodo_pago, referencia=None, ahora=None):
+                       monto, metodo_pago, referencia=None, ahora=None,
+                       unidad_duracion="meses"):
     """
     Activa la membresía y deja el pago registrado. Es la ÚNICA implementación de
     "renovar": la usa tanto la confirmación del personal como cualquier otro
@@ -167,7 +170,7 @@ def activar_renovacion(mdb, id_gimnasio, miembro, *, id_membresia, nombre, durac
             fecha_inicio = f_fin + timedelta(days=1)
         mdb.miembro_membresia.update_one({"_id": activa["_id"]}, {"$set": {"estado": "Vencida"}})
 
-    fecha_fin = fecha_inicio + timedelta(days=(duracion_meses or 1) * 30)
+    fecha_fin = sumar_duracion(fecha_inicio, duracion_meses or 1, unidad_duracion or "meses")
     mdb.miembro_membresia.insert_one({
         "id_miembro": miembro["_id"], "id_membresia": id_membresia,
         "fecha_inicio": fecha_inicio, "fecha_fin": fecha_fin, "estado": "Activa",
@@ -292,6 +295,9 @@ def confirmar_renovacion(mdb, solicitud, id_actor, nombre_actor, *, ahora=None):
             id_membresia=solicitud["id_membresia"], nombre=solicitud["membresia_nombre"],
             duracion_meses=solicitud["duracion_meses"], monto=solicitud["monto"],
             metodo_pago=solicitud["metodo_pago"], referencia=solicitud.get("referencia"),
+            # Las solicitudes creadas antes de esta funcionalidad no tienen
+            # unidad_duracion guardada: eran todas mensuales.
+            unidad_duracion=solicitud.get("unidad_duracion", "meses"),
         )
     except Exception:
         # No dejar la solicitud "confirmada" sin membresía: se devuelve a pendiente

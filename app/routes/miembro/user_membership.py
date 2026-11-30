@@ -143,17 +143,29 @@ def get_available_plans():
         # Precio base mensual para calcular ahorro
         precio_mensual = 950.0
         for t in tipos:
-            if t.duracion_meses == 1:
+            if t.duracion_meses == 1 and (t.unidad_duracion or "meses") == "meses":
                 precio_mensual = float(t.precio)
                 break
 
         planes = []
         for tm in tipos:
             duracion = tm.duracion_meses or 1
+            unidad   = tm.unidad_duracion or "meses"
             precio   = float(tm.precio)
-            ahorro   = max(0.0, (precio_mensual * duracion) - precio) if duracion > 1 else 0.0
+            # El ahorro frente al precio mensual solo tiene sentido comparando
+            # meses contra meses; un plan semanal o de un dia no es una fraccion
+            # de mensualidad.
+            ahorro   = (
+                max(0.0, (precio_mensual * duracion) - precio)
+                if (unidad == "meses" and duracion > 1) else 0.0
+            )
 
-            plan_id = "monthly" if duracion == 1 else "quarterly" if duracion == 3 else "annual"
+            if unidad == "dias":
+                plan_id = "daily"
+            elif unidad == "semanas":
+                plan_id = "weekly"
+            else:
+                plan_id = "monthly" if duracion == 1 else "quarterly" if duracion == 3 else "annual"
 
             # Las promociones vencidas no se ofrecen al miembro
             if getattr(tm, "caducada", False):
@@ -164,6 +176,8 @@ def get_available_plans():
                 "id_membresia":  tm.id,         # entero PG — lo esperamos en /renew
                 "nombre":        tm.nombre,
                 "duracion_meses":duracion,
+                "unidad_duracion": unidad,
+                "etiqueta_duracion": tm.etiqueta_duracion,
                 "precio":        precio,
                 "ahorro":        ahorro,
                 # Información comercial para que el miembro compare planes
@@ -269,6 +283,7 @@ def renew_membership():
             # Se guarda lo que el miembro VIO al pedir: si el gimnasio cambia el
             # precio mientras se revisa, se confirma el trato original.
             "duracion_meses": tm.duracion_meses or 1,
+            "unidad_duracion": tm.unidad_duracion or "meses",
             "monto":          float(tm.precio),
             "metodo_pago":    metodo_pago,
             "referencia":     referencia or None,

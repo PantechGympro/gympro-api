@@ -15,6 +15,7 @@ from flask_jwt_extended import jwt_required
 
 from app.extensions import db
 from app.models.pg.tipo_membresia import TipoMembresia
+from app.utils.duracion_membresia import UNIDADES_VALIDAS
 from app.utils.tenant import require_tenant
 from app.utils.security import require_role
 
@@ -98,15 +99,18 @@ def crear_membresia():
     gym_id = g.tenant_id
     data   = request.get_json() or {}
 
-    nombre         = (data.get("nombre") or "").strip()
-    duracion_meses = data.get("duracion_meses")
-    precio         = data.get("precio")
-    tipo           = (data.get("tipo") or "estandar").lower().strip()
+    nombre          = (data.get("nombre") or "").strip()
+    duracion_meses  = data.get("duracion_meses")
+    unidad_duracion = (data.get("unidad_duracion") or "meses").lower().strip()
+    precio          = data.get("precio")
+    tipo            = (data.get("tipo") or "estandar").lower().strip()
 
     if not nombre:
         return jsonify({"msg": "El campo 'nombre' es requerido"}), 400
     if tipo not in TIPOS_VALIDOS:
         return jsonify({"msg": f"tipo debe ser uno de: {', '.join(TIPOS_VALIDOS)}"}), 400
+    if unidad_duracion not in UNIDADES_VALIDAS:
+        return jsonify({"msg": f"unidad_duracion debe ser una de: {', '.join(UNIDADES_VALIDAS)}"}), 400
     try:
         duracion_meses = int(duracion_meses)
         precio         = float(precio)
@@ -121,9 +125,10 @@ def crear_membresia():
     nueva = TipoMembresia(
         id_gimnasio    = gym_id,
         nombre         = nombre,
-        tipo           = tipo,
-        duracion_meses = duracion_meses,
-        precio         = precio,
+        tipo            = tipo,
+        duracion_meses  = duracion_meses,
+        unidad_duracion = unidad_duracion,
+        precio          = precio,
         descripcion    = (data.get("descripcion") or "").strip() or None,
         activo         = True,
         beneficios     = _limpiar_beneficios(data.get("beneficios")),
@@ -219,6 +224,12 @@ def editar_membresia(mem_id: int):
             mem.duracion_meses = int(data["duracion_meses"])
         except (ValueError, TypeError):
             return jsonify({"msg": "duracion_meses debe ser un entero"}), 400
+
+    if "unidad_duracion" in data:
+        u = (data["unidad_duracion"] or "meses").lower().strip()
+        if u not in UNIDADES_VALIDAS:
+            return jsonify({"msg": f"unidad_duracion debe ser una de: {', '.join(UNIDADES_VALIDAS)}"}), 400
+        mem.unidad_duracion = u
 
     if "precio" in data:
         try:
