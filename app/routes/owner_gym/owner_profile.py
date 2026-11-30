@@ -10,6 +10,7 @@ Son dos cosas distintas y por eso dos endpoints: el gimnasio es el negocio
 (nombre comercial, contacto público, tipo) y el propietario es la persona que
 lo administra (su nombre, su correo de acceso, su teléfono, su foto).
 """
+from datetime import date, datetime
 from flask import Blueprint, jsonify, request, g
 from flask_jwt_extended import jwt_required, get_jwt_identity
 
@@ -174,6 +175,23 @@ def update_perfil():
             return jsonify({"msg": error}), 400
         gym.logo = logo
         updated.append("logo")
+
+    # Fix 5: fecha de apertura de ESTA sucursal (g.tenant_id) -- editable
+    # aquí también porque un Administrador no tiene acceso a PUT
+    # /owner_gym/sucursales/<id> (exclusivo de Propietario, ver sucursales.py)
+    # y puede necesitar corregirla para la suya propia.
+    if "fecha_apertura" in data:
+        fecha_apertura_raw = (data.get("fecha_apertura") or "").strip()
+        if not fecha_apertura_raw:
+            return jsonify({"msg": "fecha_apertura no puede quedar vacía"}), 400
+        try:
+            fecha_apertura = datetime.strptime(fecha_apertura_raw[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return jsonify({"msg": "Fecha de apertura inválida"}), 400
+        if fecha_apertura > date.today():
+            return jsonify({"msg": "La fecha de apertura no puede ser futura"}), 400
+        gym.fecha_apertura = fecha_apertura
+        updated.append("fecha_apertura")
 
     if not updated:
         return jsonify({"msg": "Sin campos para actualizar"}), 400

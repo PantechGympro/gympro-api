@@ -47,7 +47,7 @@ from app.utils.tenant import require_tenant
 from app.utils.security import require_role, require_funcion_plan
 from app.utils.alcance import usuario_tiene_alcance, usuario_propietario_de, administradores_de
 from app.utils.timezone import APP_TZ, local_today_bounds_naive, local_now_naive
-from app.constants.roles import normalizar_rol, ROL_ADMINISTRADOR
+from app.constants.roles import normalizar_rol, ROL_ADMINISTRADOR, ROL_RECEPCIONISTA
 from app.routes.owner_gym.reportes_negocio import (
     _resolver_gimnasio_objetivo, _construir_reporte_pdf, SECCIONES_VALIDAS, MESES_ES,
 )
@@ -76,10 +76,16 @@ def _verificar_acceso_gimnasio(id_gimnasio):
     destino = Gimnasio.query.get(id_gimnasio)
     if not mi_gym or not destino or destino.id_organizacion != mi_gym.id_organizacion:
         return False
-    claims = get_jwt()
-    if normalizar_rol(claims.get("role")) == ROL_ADMINISTRADOR:
+    claims     = get_jwt()
+    rol_actual = normalizar_rol(claims.get("role"))
+    if rol_actual == ROL_ADMINISTRADOR:
         actor_id = int(get_jwt_identity())
         return usuario_tiene_alcance(actor_id, [ROL_ADMINISTRADOR], id_gimnasio_objetivo=id_gimnasio)
+    if rol_actual == ROL_RECEPCIONISTA:
+        # Ya se descartó arriba el caso id_gimnasio == g.tenant_id -- aquí
+        # siempre es OTRA sucursal, y la Recepcionista no tiene alcance
+        # multi-sucursal como el Administrador (HU-42).
+        return False
     return True
 
 
@@ -194,13 +200,19 @@ def _normalizar_correos_extra(valor):
     return validos, invalidos
 
 
-def _validar_payload(data, *, crear, actual=None):
+def _validar_payload(data, *, crear, actual=None, correos_extra_permitidos=True):
     """
     Valida y normaliza el payload de crear/actualizar una configuración.
     En creación los campos ausentes toman su valor por omisión; en edición
     parcial solo se tocan los campos que llegaron en el body (`actual` es la
     fila que se está editando: sirve para validar el estado FINAL de los
     destinatarios, p. ej. un PUT que solo apaga enviar_propietario).
+
+    `correos_extra_permitidos=False` (Recepcionista, fix 10): rechaza que
+    el payload AGREGUE un "otro correo" nuevo -- no toca un `correos_extra`
+    que ya existiera en `actual` (puesto ahí por Propietario/Administrador)
+    si el payload no lo vuelve a mandar, y sí permite que lo vacíe.
+
     Devuelve (campos_limpios, None) o (None, (response, status)).
     """
     campos = {}
@@ -269,6 +281,10 @@ def _validar_payload(data, *, crear, actual=None):
             return None, (jsonify({
                 "msg": f"Máximo {MAX_CORREOS_EXTRA} correos adicionales por automatización",
             }), 400)
+        if correos and not correos_extra_permitidos:
+            return None, (jsonify({
+                "msg": "Tu rol solo puede enviar este reporte al Propietario o al Administrador, no a otros correos.",
+            }), 403)
         campos["correos_extra"] = ",".join(correos) or None
 
     def _final(campo, defecto):
@@ -453,7 +469,7 @@ def tick_reportes_automaticos(app=None):
 
 @reportes_automaticos_bp.route("/reportes/automaticos", methods=["GET"])
 @jwt_required()
-@require_role("owner_gym", "Administrador")
+@require_role("owner_gym", "Administrador", "Recepcionista")
 @require_tenant
 @require_funcion_plan("reportes_pdf")
 def listar_reportes_automaticos():
@@ -471,7 +487,7 @@ def listar_reportes_automaticos():
 
 @reportes_automaticos_bp.route("/reportes/automaticos/destinatarios", methods=["GET"])
 @jwt_required()
-@require_role("owner_gym", "Administrador")
+@require_role("owner_gym", "Administrador", "Recepcionista")
 @require_tenant
 @require_funcion_plan("reportes_pdf")
 def destinatarios_disponibles():
@@ -498,7 +514,7 @@ def destinatarios_disponibles():
 
 @reportes_automaticos_bp.route("/reportes/automaticos", methods=["POST"])
 @jwt_required()
-@require_role("owner_gym", "Administrador")
+@require_role("owner_gym", "Administrador", "Recepcionista")
 @require_tenant
 @require_funcion_plan("reportes_pdf")
 def crear_reporte_automatico():
@@ -507,7 +523,8 @@ def crear_reporte_automatico():
         return error
 
     data = request.get_json(silent=True) or {}
-    campos, error = _validar_payload(data, crear=True)
+    correos_extra_permitidos = normalizar_rol(get_jwt().get("role")) != ROL_RECEPCIONISTA
+    campos, error = _validar_payload(data, crear=True, correos_extra_permitidos=correos_extra_permitidos)
     if error:
         return error
 
@@ -523,7 +540,7 @@ def crear_reporte_automatico():
 
 @reportes_automaticos_bp.route("/reportes/automaticos/<int:config_id>", methods=["PUT"])
 @jwt_required()
-@require_role("owner_gym", "Administrador")
+@require_role("owner_gym", "Administrador", "Recepcionista")
 @require_tenant
 @require_funcion_plan("reportes_pdf")
 def actualizar_reporte_automatico(config_id):
@@ -532,7 +549,8 @@ def actualizar_reporte_automatico(config_id):
         return jsonify({"msg": "Configuración no encontrada"}), 404
 
     data = request.get_json(silent=True) or {}
-    campos, error = _validar_payload(data, crear=False, actual=cfg)
+    correos_extra_permitidos = normalizar_rol(get_jwt().get("role")) != ROL_RECEPCIONISTA
+    campos, error = _validar_payload(data, crear=False, actual=cfg, correos_extra_permitidos=correos_extra_permitidos)
     if error:
         return error
 
@@ -544,7 +562,7 @@ def actualizar_reporte_automatico(config_id):
 
 @reportes_automaticos_bp.route("/reportes/automaticos/<int:config_id>", methods=["DELETE"])
 @jwt_required()
-@require_role("owner_gym", "Administrador")
+@require_role("owner_gym", "Administrador", "Recepcionista")
 @require_tenant
 @require_funcion_plan("reportes_pdf")
 def eliminar_reporte_automatico(config_id):
@@ -559,7 +577,7 @@ def eliminar_reporte_automatico(config_id):
 
 @reportes_automaticos_bp.route("/reportes/automaticos/<int:config_id>/ejecutar", methods=["POST"])
 @jwt_required()
-@require_role("owner_gym", "Administrador")
+@require_role("owner_gym", "Administrador", "Recepcionista")
 @require_tenant
 @require_funcion_plan("reportes_pdf")
 def ejecutar_reporte_automatico_ahora(config_id):

@@ -42,6 +42,7 @@ configuración de PASARELAS DE COBRO de la sede principal (con qué el
 gimnasio cobra a SUS miembros, ver pasarelas.py), que es un concepto
 distinto y nada tiene que ver con el plan SaaS contratado.
 """
+from datetime import date, datetime
 from flask import Blueprint, request, jsonify, g
 from flask_jwt_extended import jwt_required, get_jwt_identity
 
@@ -179,6 +180,22 @@ def crear_sucursal():
     if not nombre:
         return jsonify({"msg": "nombre es requerido"}), 400
 
+    # Fix 5: la sucursal nueva necesita SU PROPIA fecha de apertura, distinta
+    # de la de la sede principal -- de ahi se para la validacion de
+    # fecha_pago del fix 4 (ver owner_gym/pagos.py). Por defecto es hoy
+    # (cuando se da de alta en el sistema); se acepta una fecha retroactiva
+    # si el negocio ya abria fisicamente antes de capturarse aqui.
+    fecha_apertura_raw = (data.get("fecha_apertura") or "").strip()
+    if fecha_apertura_raw:
+        try:
+            fecha_apertura = datetime.strptime(fecha_apertura_raw[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return jsonify({"msg": "Fecha de apertura inválida"}), 400
+        if fecha_apertura > date.today():
+            return jsonify({"msg": "La fecha de apertura no puede ser futura"}), 400
+    else:
+        fecha_apertura = date.today()
+
     # SCRUM-223 (tope de sucursales por plan): se verifica ANTES de tocar
     # la base, mismo criterio que verificar_capacidad_miembro/staff.
     try:
@@ -197,6 +214,7 @@ def crear_sucursal():
                                   or (sede_principal.tipo_gimnasio if sede_principal else None),
         id_organizacion        = org,
         es_sucursal_principal  = False,
+        fecha_apertura         = fecha_apertura,
         # Columna heredada: se alinea con el plan VIGENTE de la organización
         # (resolutor único, ver utils/capacidad.py) para que no nazca como
         # "basico" en una organización Pro/Enterprise.
@@ -253,6 +271,20 @@ def actualizar_sucursal(id_gimnasio):
             setattr(sucursal, campo, valor)
     # SCRUM-223: "plan" ya no se acepta aquí -- una sucursal no tiene plan
     # propio, hereda el de su organización (ver billing.py para cambiarlo).
+
+    # Fix 5: fecha de apertura editable por sucursal -- p. ej. para corregirla
+    # a la apertura real si el negocio ya operaba antes de darse de alta aquí.
+    if "fecha_apertura" in data:
+        fecha_apertura_raw = (data.get("fecha_apertura") or "").strip()
+        if not fecha_apertura_raw:
+            return jsonify({"msg": "fecha_apertura no puede quedar vacía"}), 400
+        try:
+            fecha_apertura = datetime.strptime(fecha_apertura_raw[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return jsonify({"msg": "Fecha de apertura inválida"}), 400
+        if fecha_apertura > date.today():
+            return jsonify({"msg": "La fecha de apertura no puede ser futura"}), 400
+        sucursal.fecha_apertura = fecha_apertura
 
     db.session.commit()
     return jsonify({"msg": "Sucursal actualizada", **sucursal.to_dict()}), 200

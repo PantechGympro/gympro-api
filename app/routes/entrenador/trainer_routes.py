@@ -514,6 +514,11 @@ def get_trainer_profile():
                 # por los registros anteriores a esta versión.
                 'archivo':        c.get('archivo') or c.get('url_archivo', ''),
                 'nombre_archivo': c.get('nombre_archivo', ''),
+                # Fix 9: 'pendiente' hasta que un Administrador/Propietario la
+                # revise desde el panel de Staff. Certificaciones guardadas
+                # antes de este cambio no tienen el campo -- se tratan como
+                # pendientes también, nunca como aprobadas por default.
+                'estado':         c.get('estado', 'pendiente'),
             }
             for c in certificaciones
         ]
@@ -573,6 +578,31 @@ def update_trainer_profile():
 
         if 'name'  in data: usuario.nombre = data['name']
         if 'email' in data: usuario.email  = data['email']
+
+        # Foto de perfil (Fix 8): el editor web ya mostraba un lápiz sobre el
+        # avatar, pero no hacía nada -- no había onChange ni este campo se
+        # leía aquí. Misma validación de formato/tamaño que ya usa el logo de
+        # OwnerProfile.jsx y la foto del staff en OwnerStaff.jsx, para que
+        # una imagen gigante no infle cada lectura del perfil.
+        if 'photo' in data:
+            foto = data['photo']
+            if not foto:
+                usuario.foto_perfil = None
+            elif isinstance(foto, str) and foto.startswith((
+                "data:image/jpeg;base64,", "data:image/png;base64,",
+                "data:image/webp;base64,", "data:image/gif;base64,",
+            )):
+                if len(foto) > 2_800_000:
+                    return jsonify({
+                        'success': False,
+                        'error': "La foto de perfil supera los 2 MB permitidos",
+                    }), 400
+                usuario.foto_perfil = foto
+            # Formato no reconocido (ni vacío ni data:image válido): se
+            # ignora en silencio en vez de fallar todo el guardado del resto
+            # del perfil por un campo que la app ni siquiera debería mandar
+            # así.
+
         pg_db.session.commit()
 
         # Actualizar perfil extendido en Mongo
@@ -592,13 +622,45 @@ def update_trainer_profile():
 
         # Certificaciones: array de objetos {nombre, emisor, anio, archivo}
         #
-        # 'archivo' es el documento escaneado en data URL (PDF o imagen). Se
-        # guarda en la propia colección porque el proyecto no tiene servidor de
-        # archivos; por eso se limita el tamaño, si no cada lectura del perfil
-        # arrastraría varios megas.
+        # 'archivo' puede venir como data URL (PDF o imagen, así la manda la
+        # app móvil) o como la URL relativa que devuelve POST
+        # /trainer/profile/cert-upload (así la manda la web, que primero sube
+        # el archivo aparte). Antes solo se aceptaba el formato data: URL, así
+        # que el archivo que el entrenador subía desde la web se descartaba
+        # en SILENCIO en cuanto volvía a guardar cualquier otro campo del
+        # perfil -- bug preexistente, corregido de paso aquí.
         if 'certifications' in data:
             incoming = data['certifications']
             LIMITE_ARCHIVO = 4_200_000        # ~3 MB reales tras base64
+
+            # Fix 9 (retro de Miguel 28/nov): una certificación nueva nace
+            # "pendiente" de validar por un Administrador/Propietario -- antes
+            # no existía ningún estado y una certificación se daba por buena
+            # (contaba en certifications.length, en el conteo de "yearsActive"
+            # no, pero sí era visible/creíble para el cliente) con solo
+            # subirla, sin que nadie la revisara -- riesgo de certificados
+            # falsos o truqueados. Para no resetear a "pendiente" una
+            # certificación ya aprobada/rechazada cada vez que el entrenador
+            # guarda un cambio no relacionado (p.ej. su teléfono), se
+            # preserva el estado de la que ya existía SIEMPRE que su
+            # contenido (nombre/emisor/año/archivo) sea idéntico al que tenía
+            # -- cualquier cambio en esos datos, incluido reemplazar el
+            # archivo adjunto, se trata como una certificación nueva y vuelve
+            # a "pendiente": así no se puede mantener una validación vieja
+            # sustituyendo el documento por otro. El "estado" nunca se lee
+            # del payload del cliente -- lo calcula únicamente el backend, el
+            # propio entrenador no tiene forma de autoaprobarse.
+            previas = list(mdb.certificaciones_entrenador.find({"id_entrenador_pg": trainer_id}))
+
+            def _firma(nombre, emisor, anio, archivo):
+                return (nombre, emisor, anio, archivo)
+
+            por_firma = {}
+            for p in previas:
+                clave = _firma(p.get("nombre", ""), p.get("emisor", ""),
+                                str(p.get("anio", "")), p.get("archivo") or "")
+                por_firma.setdefault(clave, []).append(p)
+            usadas = set()
 
             limpias = []
             for c in incoming or []:
@@ -607,7 +669,9 @@ def update_trainer_profile():
                     continue
 
                 archivo = c.get("archivo") or c.get("url_archivo") or ""
-                if archivo and not str(archivo).startswith(("data:application/pdf", "data:image")):
+                if archivo and not str(archivo).startswith((
+                    "data:application/pdf", "data:image", "/api/uploads/certs/",
+                )):
                     archivo = ""                       # formato no admitido: se descarta
                 if archivo and len(archivo) > LIMITE_ARCHIVO:
                     return jsonify({
@@ -615,14 +679,27 @@ def update_trainer_profile():
                         'error': f"El archivo de '{nombre}' supera los 3 MB permitidos",
                     }), 400
 
+                emisor = (c.get("emisor") or "").strip()
+                anio   = str(c.get("anio") or "").strip()
+
+                clave      = _firma(nombre, emisor, anio, archivo)
+                candidatas = [p for p in por_firma.get(clave, []) if str(p["_id"]) not in usadas]
+                if candidatas:
+                    previa = candidatas[0]
+                    usadas.add(str(previa["_id"]))
+                    estado = previa.get("estado", "pendiente")
+                else:
+                    estado = "pendiente"
+
                 limpias.append({
                     "id_entrenador_pg": trainer_id,
                     "id_gimnasio_pg":   g.tenant_id,
                     "nombre":           nombre,
-                    "emisor":           (c.get("emisor") or "").strip(),
-                    "anio":             str(c.get("anio") or "").strip(),
+                    "emisor":           emisor,
+                    "anio":             anio,
                     "archivo":          archivo,
                     "nombre_archivo":   (c.get("nombre_archivo") or "").strip(),
+                    "estado":           estado,
                 })
 
             # Se reemplaza el conjunto completo: la app envía siempre la lista
@@ -1059,8 +1136,14 @@ def get_routines():
                         'sets':          f"{ej.get('series', '')}x{ej.get('repeticiones', '')}",
                         'rest':          ej.get("notas") or '60s',
                         'day':           dia.get("dia_semana") or '',
-                        'muscleGroup':   dia.get("grupo_muscular") or '',
+                        # El grupo muscular se define por ejercicio (un día puede
+                        # trabajar 2+ grupos); se cae al del día solo por datos
+                        # viejos que aún no lo tuvieran a nivel ejercicio.
+                        'muscleGroup':   ej.get("grupo_muscular") or dia.get("grupo_muscular") or '',
                         'peso':          ej.get("peso") or '',
+                        'unidad':        ej.get("unidad") or 'kg',
+                        'modoCarga':     ej.get("modo_carga") or 'total',
+                        'pesoBarra':     ej.get("peso_barra") or '',
                         'imagenes':      imagenes,
                         'video':         video,
                         'instrucciones': instrucciones,
@@ -1144,6 +1227,11 @@ def create_routine():
                     "peso":             str(ej.get('peso', '') or ''),
                     "grupo_muscular":   ej.get('muscleGroup', '') or day_data.get('muscleGroup', '') or '',
                     "unidad":           (ej.get('unidad') or 'kg'),
+                    # modo_carga: "total" (el peso ya es lo que se levanta) o
+                    # "por_lado" (lo cargado a cada lado de una barra); peso_barra
+                    # solo aplica en ese segundo caso (vacío = usar el estándar).
+                    "modo_carga":       (ej.get('modoCarga') or 'total'),
+                    "peso_barra":       str(ej.get('pesoBarra', '') or ''),
                     "notas":            ej.get('notes', ''),
                     "imagenes":         [img for img in ej.get('imagenes', []) if img][:3],
                     "video":            ej.get('video') or None,
@@ -1243,6 +1331,8 @@ def get_routine_detail(routine_id):
                         'peso':        ej.get('peso', ''),
                         'muscleGroup': ej.get('grupo_muscular', '') or dia.get('grupo_muscular', ''),
                         'unidad':      ej.get('unidad', 'kg'),
+                        'modoCarga':   ej.get('modo_carga', 'total'),
+                        'pesoBarra':   ej.get('peso_barra', ''),
                         'notes':       ej.get('notas', ''),
                         'imagenes':    ej.get('imagenes', []),
                         'video':       ej.get('video', ''),
@@ -1326,6 +1416,8 @@ def update_routine(routine_id):
                     'peso':             str(ej.get('peso', '') or ''),
                     'grupo_muscular':   ej.get('muscleGroup', '') or day_data.get('muscleGroup', '') or '',
                     'unidad':           (ej.get('unidad') or 'kg'),
+                    'modo_carga':       (ej.get('modoCarga') or 'total'),
+                    'peso_barra':       str(ej.get('pesoBarra', '') or ''),
                     'notas':            ej.get('notes', ''),
                     'imagenes':         [img for img in ej.get('imagenes', []) if img][:3],
                     'video':            ej.get('video') or None,
@@ -2308,6 +2400,13 @@ def _format_fecha(ts):
 #    Extract  — pdfplumber / openpyxl → texto crudo del documento
 #    Transform — Ollama LLM local extrae estructura de rutinas y ejercicios
 #    Retorna  — JSON para previsualizar y confirmar antes de guardar
+#
+#  El catálogo de "muscleGroup"/"grupo_muscular" del prompt (abajo) usa los
+#  mismos 8 grupos que el selector de la web/móvil y que el mapa muscular 2D
+#  (MuscleMap2D): si el LLM devuelve otro grupo distinto a estos, igual se
+#  guarda como texto libre, pero no iluminará ninguna región del modelo ni
+#  sumará a un logro hasta que _canon_grupo() (user_dashboard.py) lo sepa
+#  normalizar (Fix 6, retro de Miguel 28/nov).
 # ═════════════════════════════════════════════════════════════════════════════
 
 _ROUTINE_ETL_PROMPT = """
@@ -2327,7 +2426,7 @@ La estructura JSON que debes devolver es exactamente:
       "days": [
         {
           "day": "Lunes|Martes|Miércoles|Jueves|Viernes|Sábado|Domingo",
-          "muscleGroup": "Pecho|Espalda|Piernas|Hombros|Bíceps|Tríceps|Abdomen|Full Body|Cardio",
+          "muscleGroup": "Pecho|Espalda|Piernas|Hombros|Brazos|Core|Cardio|Full body",
           "exercises": [
             {
               "name": "nombre del ejercicio",
@@ -2344,7 +2443,7 @@ La estructura JSON que debes devolver es exactamente:
   "ejercicios": [
     {
       "nombre": "nombre del ejercicio",
-      "grupo_muscular": "Pecho|Espalda|Piernas|Hombros|Bíceps|Tríceps|Abdomen|Glúteos|Cuádriceps|Isquiotibiales|Full Body",
+      "grupo_muscular": "Pecho|Espalda|Piernas|Hombros|Brazos|Core|Cardio|Full body",
       "tipo": "Fuerza|Cardio|Flexibilidad|Funcional|Potencia",
       "series": <número entero o null>,
       "repeticiones": "descripción de repeticiones",
