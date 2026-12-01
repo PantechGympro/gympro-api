@@ -1,8 +1,9 @@
 """
-models/pg/testimonio.py -- Testimonios de clientes para la pagina comercial.
+models/pg/testimonio.py -- Testimonios de clientes/staff para la pagina comercial.
 
-Lo escribe el Propietario/Administrador de un gimnasio sobre SU propio
-gimnasio (routes/owner_gym/perfil_publico.py) y se muestra sin
+Cualquier rol ligado al gimnasio puede escribir uno sobre SU propio
+gimnasio (routes/owner_gym/perfil_publico.py -- antes solo Propietario/
+Administrador, abierto a todos los roles el 2026-11-30) y se muestra sin
 autenticacion en la landing publica (routes/publico/landing.py). No hay
 paso de moderacion por superadmin todavia -- aparece en cuanto se guarda,
 igual que las fotos -- queda anotado como seguimiento si en el futuro se
@@ -48,8 +49,16 @@ class Testimonio(db.Model):
     # gimnasio en /api/publico/testimonios sin un segundo query manual.
     gimnasio = db.relationship("Gimnasio")
 
-    def to_dict(self):
-        return {
+    def to_dict(self, *, puede_borrar=None):
+        """
+        `puede_borrar`: solo lo pasa el listado AUTENTICADO del propio
+        gimnasio (owner_gym/perfil_publico.py), ya resuelto ahí según rol
+        y autoría (Propietario/Administrador moderan cualquiera; el resto
+        solo el suyo). Se omite del dict si no se indica, para no tocar el
+        listado PUBLICO de la landing (routes/publico/landing.py), que
+        nunca debe exponer si "se puede borrar" ni el id_usuario interno.
+        """
+        d = {
             "id":            self.id,
             "autor_nombre":  self.autor_nombre,
             "autor_cargo":   self.autor_cargo,
@@ -57,3 +66,6 @@ class Testimonio(db.Model):
             "calificacion":  self.calificacion,
             "creado_en":     self.creado_en.isoformat() if self.creado_en else None,
         }
+        if puede_borrar is not None:
+            d["puede_borrar"] = puede_borrar
+        return d

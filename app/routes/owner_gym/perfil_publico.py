@@ -2,29 +2,35 @@
 owner_gym/perfil_publico.py -- Fotos y testimonios que el gimnasio muestra
 en la pagina comercial publica (ver routes/publico/landing.py).
 
-Dos recursos independientes, mismo criterio de acceso en los dos
-(Propietario y Administrador de la sucursal, igual que "Perfil del Gym"
-en owner_profile.py -- a diferencia de pasarelas.py/HU-50, aqui no hay
-dinero de por medio, asi que no se restringe a solo Propietario):
+Dos recursos independientes, con criterios de acceso DISTINTOS (antes eran
+iguales -- ver HU de "testimonios para todos los roles", 2026-11-30):
 
-  - Imagenes: fotos del local. Se guardan en disco (no en la fila, a
-    diferencia de Gimnasio.logo que es base64) porque puede haber varias
-    y pesan mas. Carpeta PROPIA (gimnasios_publico/), separada del resto
-    de /app/storage/uploads/, porque estas fotos se sirven SIN sesion
-    (/api/uploads/publico/<archivo>, ver app/__init__.py) -- nunca deben
-    mezclarse con fotos de perfil o certificados, que siguen siendo
-    privados.
+  - Imagenes: fotos del local. Solo Propietario/Administrador de la
+    sucursal, igual que "Perfil del Gym" en owner_profile.py. Se guardan
+    en disco (no en la fila, a diferencia de Gimnasio.logo que es
+    base64) porque puede haber varias y pesan mas. Carpeta PROPIA
+    (gimnasios_publico/), separada del resto de /app/storage/uploads/,
+    porque estas fotos se sirven SIN sesion (/api/uploads/publico/<archivo>,
+    ver app/__init__.py) -- nunca deben mezclarse con fotos de perfil o
+    certificados, que siguen siendo privados.
 
-  - Testimonios: texto corto + calificacion opcional. Aparecen en la
-    landing en cuanto se guardan, sin moderacion todavia (ver nota en el
-    modelo Testimonio) -- por eso el DELETE existe: es la unica forma de
-    retirar uno que ya no se quiera mostrar.
+  - Testimonios: texto corto + calificacion opcional. Abierto a CUALQUIER
+    rol del gimnasio (Propietario, Administrador, Entrenador,
+    Recepcionista, Miembro) -- no solo quien administra el negocio, tambien
+    quien lo vive del otro lado del mostrador. autor_nombre/autor_cargo ya
+    NO se aceptan del cliente: se derivan siempre del usuario autenticado
+    (Usuario.nombre + el rol de su token, via ROL_LABEL) para que nadie
+    pueda firmar un testimonio con una identidad que no es la suya.
+    Aparecen en la landing en cuanto se guardan, sin moderacion todavia
+    (ver nota en el modelo Testimonio). El DELETE lo puede hacer el propio
+    autor (retractarse) o Propietario/Administrador (moderar); cualquier
+    otro rol que no sea el autor recibe 403.
 """
 import os
 from datetime import datetime, timezone
 
 from flask import Blueprint, request, jsonify, g
-from flask_jwt_extended import jwt_required, get_jwt_identity
+from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 from werkzeug.utils import secure_filename
 
 from app.extensions import db
@@ -33,7 +39,10 @@ from app.models.pg.testimonio import Testimonio
 from app.models.pg.usuario import Usuario
 from app.utils.tenant import require_tenant
 from app.utils.security import require_role
-from app.constants.roles import ROL_PROPIETARIO, ROL_ADMINISTRADOR
+from app.constants.roles import (
+    ROL_PROPIETARIO, ROL_ADMINISTRADOR, ROL_ENTRENADOR, ROL_RECEPCIONISTA,
+    ROL_MIEMBRO, ROL_LABEL, normalizar_rol,
+)
 
 perfil_publico_bp = Blueprint("perfil_publico", __name__)
 
@@ -42,9 +51,24 @@ MAX_IMAGENES_POR_GIMNASIO = 4
 MAX_BYTES_POR_IMAGEN      = 15 * 1024 * 1024  # 15 MB: fotos de celular pueden pesar mas que 5 MB
 UPLOAD_DIR = "/app/storage/uploads/gimnasios_publico"
 
+# Quien puede dejar/ver/borrar (si es el autor) un testimonio del gimnasio:
+# cualquier rol ligado a esa sucursal, no solo quien la administra.
+ROLES_TESTIMONIO = (
+    ROL_PROPIETARIO, ROL_ADMINISTRADOR, ROL_ENTRENADOR, ROL_RECEPCIONISTA, ROL_MIEMBRO,
+)
+
 
 def _allowed_file(filename):
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
+
+
+def _cargo_del_usuario(usuario):
+    """Etiqueta de presentación del rol actual del usuario (p.ej. "Entrenador"),
+    para usar como autor_cargo. Nunca None salvo que el usuario no tenga rol
+    cargado (no debería pasar: id_rol es NOT NULL)."""
+    if not usuario or not usuario.rol:
+        return None
+    return ROL_LABEL.get(normalizar_rol(usuario.rol.nombre), usuario.rol.nombre)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -83,10 +107,6 @@ def subir_imagen():
     if not _allowed_file(file.filename):
         return jsonify({"msg": "Formato no permitido. Usa PNG, JPG, GIF o WEBP."}), 400
 
-    # content_length no siempre viene del cliente; medir leyendo el stream
-    # es la única forma confiable de aplicar el límite por archivo (el
-    # límite global de la petición, MAX_CONTENT_LENGTH, ya cubre el abuso
-    # grueso, pero es de 15 MB -- mayor al que queremos para una sola foto).
     file.stream.seek(0, os.SEEK_END)
     tamano = file.stream.tell()
     file.stream.seek(0)
@@ -123,9 +143,6 @@ def eliminar_imagen(id_imagen):
         if os.path.exists(ruta):
             os.remove(ruta)
     except OSError:
-        # No bloquear el borrado del registro por un error de filesystem --
-        # peor es dejar la fila huerfana apuntando a un archivo que de
-        # todas formas no se pudo borrar.
         pass
 
     db.session.delete(imagen)
@@ -139,7 +156,7 @@ def eliminar_imagen(id_imagen):
 
 @perfil_publico_bp.route("/perfil-publico/testimonios", methods=["GET"])
 @jwt_required()
-@require_role(ROL_PROPIETARIO, ROL_ADMINISTRADOR)
+@require_role(*ROLES_TESTIMONIO)
 @require_tenant
 def listar_testimonios_propios():
     testimonios = (
@@ -148,22 +165,28 @@ def listar_testimonios_propios():
         .order_by(Testimonio.creado_en.desc())
         .all()
     )
-    return jsonify([t.to_dict() for t in testimonios]), 200
+
+    rol_actual        = normalizar_rol(get_jwt().get("role", ""))
+    es_moderador      = rol_actual in (ROL_PROPIETARIO, ROL_ADMINISTRADOR)
+    id_usuario_actual = int(get_jwt_identity())
+
+    return jsonify([
+        t.to_dict(puede_borrar=es_moderador or t.id_usuario == id_usuario_actual)
+        for t in testimonios
+    ]), 200
 
 
 @perfil_publico_bp.route("/perfil-publico/testimonios", methods=["POST"])
 @jwt_required()
-@require_role(ROL_PROPIETARIO, ROL_ADMINISTRADOR)
+@require_role(*ROLES_TESTIMONIO)
 @require_tenant
 def crear_testimonio():
     data = request.get_json(silent=True) or {}
-    autor_nombre = (data.get("autor_nombre") or "").strip()
     texto        = (data.get("texto") or "").strip()
-    autor_cargo  = (data.get("autor_cargo") or "").strip() or None
     calificacion = data.get("calificacion")
 
-    if not autor_nombre or not texto:
-        return jsonify({"msg": "Falta el nombre del autor o el texto del testimonio"}), 400
+    if not texto:
+        return jsonify({"msg": "Falta el texto del testimonio"}), 400
     if len(texto) > 500:
         return jsonify({"msg": "El testimonio no puede pasar de 500 caracteres"}), 400
     if calificacion is not None:
@@ -174,28 +197,45 @@ def crear_testimonio():
         if not (1 <= calificacion <= 5):
             return jsonify({"msg": "La calificación debe ser del 1 al 5"}), 400
 
+    # autor_nombre/autor_cargo NUNCA vienen del cliente (ver docstring del
+    # módulo): se derivan del usuario autenticado para que nadie pueda
+    # publicar un testimonio firmado con un nombre que no es el suyo.
+    id_usuario_actual = int(get_jwt_identity())
+    usuario = Usuario.query.get(id_usuario_actual)
+    if not usuario:
+        return jsonify({"msg": "Usuario no encontrado"}), 404
+
     testimonio = Testimonio(
         id_gimnasio=g.tenant_id,
-        id_usuario=int(get_jwt_identity()),
-        autor_nombre=autor_nombre,
-        autor_cargo=autor_cargo,
+        id_usuario=id_usuario_actual,
+        autor_nombre=usuario.nombre,
+        autor_cargo=_cargo_del_usuario(usuario),
         texto=texto,
         calificacion=calificacion,
     )
     db.session.add(testimonio)
     db.session.commit()
 
-    return jsonify(testimonio.to_dict()), 201
+    return jsonify(testimonio.to_dict(puede_borrar=True)), 201
 
 
 @perfil_publico_bp.route("/perfil-publico/testimonios/<int:id_testimonio>", methods=["DELETE"])
 @jwt_required()
-@require_role(ROL_PROPIETARIO, ROL_ADMINISTRADOR)
+@require_role(*ROLES_TESTIMONIO)
 @require_tenant
 def eliminar_testimonio(id_testimonio):
     testimonio = Testimonio.query.filter_by(id=id_testimonio, id_gimnasio=g.tenant_id).first()
     if not testimonio:
         return jsonify({"msg": "Testimonio no encontrado"}), 404
+
+    # Puede borrar: quien lo escribió (retractarse) o Propietario/
+    # Administrador (moderar). Cualquier otro rol, aunque pueda crear
+    # testimonios, no puede borrar el de alguien más.
+    rol_actual   = normalizar_rol(get_jwt().get("role", ""))
+    es_moderador = rol_actual in (ROL_PROPIETARIO, ROL_ADMINISTRADOR)
+    es_autor     = testimonio.id_usuario == int(get_jwt_identity())
+    if not (es_moderador or es_autor):
+        return jsonify({"msg": "Solo puedes borrar tu propio testimonio"}), 403
 
     db.session.delete(testimonio)
     db.session.commit()
