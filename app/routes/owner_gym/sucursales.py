@@ -97,6 +97,19 @@ def _rol_administrador():
     return Rol.query.filter_by(nombre=ROL_ADMINISTRADOR).first()
 
 
+def _con_direccion(gym):
+    """
+    `Gimnasio.to_dict()` deja `direccion` anidada dentro de `configuracion`
+    (igual que GET /owner_gym/perfil antes de aplanarla) -- el panel de
+    Sucursales (OwnerSucursales.jsx) lee los campos planos directo de la
+    respuesta, como ya hace con nombre/email_contacto/telefono, así que sin
+    esto la dirección nunca llegaba a mostrarse ni a precargarse al editar.
+    """
+    data = gym.to_dict()
+    data["direccion"] = (gym.configuracion or {}).get("direccion", "")
+    return data
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # SUCURSALES
 # ─────────────────────────────────────────────────────────────────────────────
@@ -110,7 +123,7 @@ def listar_sucursales():
     if org is None:
         return jsonify([]), 200
     sucursales = Gimnasio.query.filter_by(id_organizacion=org).order_by(Gimnasio.id).all()
-    return jsonify([s.to_dict() for s in sucursales]), 200
+    return jsonify([_con_direccion(s) for s in sucursales]), 200
 
 
 @sucursales_bp.route("/sucursales/capacidad", methods=["GET"])
@@ -175,8 +188,9 @@ def crear_sucursal():
     if org is None:
         return jsonify({"msg": "No se pudo determinar tu organización"}), 500
 
-    data   = request.get_json() or {}
-    nombre = (data.get("nombre") or "").strip()
+    data      = request.get_json() or {}
+    nombre    = (data.get("nombre") or "").strip()
+    direccion = (data.get("direccion") or "").strip()
     if not nombre:
         return jsonify({"msg": "nombre es requerido"}), 400
 
@@ -215,6 +229,11 @@ def crear_sucursal():
         id_organizacion        = org,
         es_sucursal_principal  = False,
         fecha_apertura         = fecha_apertura,
+        # Dirección física -- a diferencia de la sede principal (que la
+        # captura en el onboarding, ver complete_setup() en onboarding.py),
+        # una sucursal nueva no pasa por ahí, así que sin esto nacía sin
+        # dirección y se quedaba así para siempre.
+        configuracion          = {"direccion": direccion} if direccion else None,
         # Columna heredada: se alinea con el plan VIGENTE de la organización
         # (resolutor único, ver utils/capacidad.py) para que no nazca como
         # "basico" en una organización Pro/Enterprise.
@@ -249,7 +268,7 @@ def crear_sucursal():
         detalle={"nombre": nombre, "heredar_cobro": heredar_cobro and sede_principal is not None},
     )
     db.session.commit()
-    return jsonify({"msg": "Sucursal creada", **nueva.to_dict()}), 201
+    return jsonify({"msg": "Sucursal creada", **_con_direccion(nueva)}), 201
 
 
 @sucursales_bp.route("/sucursales/<int:id_gimnasio>", methods=["PUT"])
@@ -286,8 +305,13 @@ def actualizar_sucursal(id_gimnasio):
             return jsonify({"msg": "La fecha de apertura no puede ser futura"}), 400
         sucursal.fecha_apertura = fecha_apertura
 
+    if "direccion" in data:
+        config = dict(sucursal.configuracion or {})
+        config["direccion"] = (data.get("direccion") or "").strip()
+        sucursal.configuracion = config
+
     db.session.commit()
-    return jsonify({"msg": "Sucursal actualizada", **sucursal.to_dict()}), 200
+    return jsonify({"msg": "Sucursal actualizada", **_con_direccion(sucursal)}), 200
 
 
 @sucursales_bp.route("/sucursales/<int:id_gimnasio>/toggle", methods=["PATCH"])

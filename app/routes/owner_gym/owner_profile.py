@@ -193,6 +193,18 @@ def update_perfil():
         gym.fecha_apertura = fecha_apertura
         updated.append("fecha_apertura")
 
+    # Dirección física del gimnasio -- vive dentro de `configuracion` (JSON),
+    # igual que descripcion/capacidad_maxima/redes (ver complete_setup() en
+    # onboarding.py, que es donde hasta ahora se capturaba por primera y
+    # única vez). No tenía forma de editarse después de ese primer alta, así
+    # que una sucursal dada de alta por otra vía (ver sucursales.py) se
+    # quedaba sin dirección para siempre.
+    if "direccion" in data:
+        config = dict(gym.configuracion or {})
+        config["direccion"] = (data.get("direccion") or "").strip()
+        gym.configuracion = config
+        updated.append("direccion")
+
     if not updated:
         return jsonify({"msg": "Sin campos para actualizar"}), 400
 
@@ -202,6 +214,9 @@ def update_perfil():
     salida["tipo_gimnasio_label"] = GYM_TYPES.get(
         salida.get("tipo_gimnasio") or "", {}
     ).get("label", "Gimnasio Tradicional")
+    # Se aplana igual que en GET /perfil -- si no, el formulario web/móvil
+    # se queda con la dirección vieja hasta la próxima recarga.
+    salida["direccion"] = (salida.get("configuracion") or {}).get("direccion", "")
     return jsonify({"msg": "Perfil actualizado", **salida}), 200
 
 
