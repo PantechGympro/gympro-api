@@ -56,6 +56,8 @@ Endpoints (prefijo /api/owner/pasarelas):
     POST   /<proveedor>/probar                   verifica que las credenciales funcionan (propio)
     PATCH  /<proveedor>/toggle                    activa o desactiva el metodo de pago (propio)
     DELETE /<proveedor>                           elimina las credenciales guardadas (propio)
+    GET    /mercadopago/point/dispositivos        terminales Point vinculadas a la cuenta MP (propio)
+    PUT    /mercadopago/point/dispositivo         fija cual terminal usa este gimnasio (propio)
     GET    /sucursal/<id_gimnasio>                      idem, para otra sucursal de mi organizacion
     PUT    /sucursal/<id_gimnasio>/<proveedor>          idem
     POST   /sucursal/<id_gimnasio>/<proveedor>/probar   idem
@@ -81,7 +83,10 @@ from app.utils.security import require_role, require_funcion_plan
 from app.utils.alcance import registrar_evento, usuario_propietario_de
 from app.utils.crypto import cifrar_dict, descifrar_dict, enmascarar, crypto_disponible
 from app.utils.email_remitentes import remitente, correo_contacto
-from app.services.payments import PROVEEDORES_INFO, construir_pasarela, plataforma_en_produccion
+from app.services.payments import (
+    PROVEEDORES_INFO, construir_pasarela, plataforma_en_produccion,
+    pasarela_de_gimnasio, PasarelaError,
+)
 from app.constants.roles import ROL_PROPIETARIO, ROL_ADMINISTRADOR, ROL_SUPERADMIN, normalizar_rol
 
 logger = logging.getLogger(__name__)
@@ -249,6 +254,7 @@ def _listar(id_gimnasio: int):
                 "modo": "live" if forzado else "sandbox", "activo": False, "moneda": "MXN",
                 "titular_cuenta": None, "configurado": False,
                 "credencial_pista": None, "verificado_en": None, "ultimo_error": None,
+                "device_id_point": None,
             })
         salida.append(base)
     return jsonify({
@@ -496,6 +502,46 @@ def eliminar_pasarela(proveedor):
     if err:
         return err
     return _eliminar(g.tenant_id, proveedor, request.get_json() or {})
+
+
+# ── Terminal física Mercado Pago Point ───────────────────────────────────────
+#
+# Distinto del resto de este archivo: no son credenciales, es UNA terminal
+# concreta de las que ya estén vinculadas a la cuenta de Mercado Pago que el
+# gimnasio ya configuró arriba (PUT /mercadopago). Por eso ambas rutas
+# necesitan que el access_token ya esté guardado -- pasarela_de_gimnasio()
+# ya lanza PasarelaError con el mensaje adecuado si todavía no lo está.
+
+@pasarelas_bp.route("/mercadopago/point/dispositivos", methods=["GET"])
+@jwt_required()
+@require_tenant
+@require_funcion_plan("cobros_en_linea")
+def listar_dispositivos_point():
+    if not _puede_leer(get_jwt()):
+        return jsonify({"msg": "No tienes permiso para ver esto"}), 403
+    try:
+        pasarela, _cfg = pasarela_de_gimnasio(g.tenant_id, "mercadopago")
+        return jsonify(pasarela.listar_dispositivos_point()), 200
+    except PasarelaError as exc:
+        return jsonify({"msg": str(exc)}), 409
+
+
+@pasarelas_bp.route("/mercadopago/point/dispositivo", methods=["PUT"])
+@jwt_required()
+@require_tenant
+@require_funcion_plan("cobros_en_linea")
+def guardar_dispositivo_point():
+    if not _puede_escribir(get_jwt()):
+        return jsonify({"msg": "Solo el propietario puede configurar la terminal"}), 403
+    device_id = (request.get_json(silent=True) or {}).get("device_id")
+    cfg = ConfiguracionPasarela.query.filter_by(
+        id_gimnasio=g.tenant_id, proveedor="mercadopago").first()
+    if not cfg:
+        return jsonify({"msg": "Configura primero Mercado Pago en esta sección"}), 409
+    cfg.device_id_point = (device_id or "").strip() or None
+    cfg.updated_at = datetime.now(timezone.utc)
+    db.session.commit()
+    return jsonify({"msg": "Terminal vinculada", "device_id_point": cfg.device_id_point}), 200
 
 
 # ─────────────────────────────────────────────────────────────────────────────
