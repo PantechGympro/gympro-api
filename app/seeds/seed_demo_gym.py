@@ -569,6 +569,10 @@ def seed_mongo_miembro(gym, usuario, tm_map, dieta_tipo):
         pagos_bulk.append({
             "id_miembro": uid, "id_gimnasio": gym_id, "monto": float(tm_p.precio),
             "metodo_pago": RNG.choice(METODOS_PAGO), "concepto": f"Membresia {tm_p.nombre}",
+            # id_membresia (dic/2026): antes faltaba -- scripts/maintenance/
+            # backfill_id_membresia.py lo infiere para los pagos de demo ya
+            # sembrados, pero cualquier reseed nuevo debe nacer con el campo.
+            "id_membresia": tm_p.id,
             "fecha_pago": f_pago, "estado": "Pagado", "referencia": f"REF{RNG.randint(100000, 999999)}",
         })
     if pagos_bulk:
