@@ -359,13 +359,14 @@ def get_members():
     query = {"id_gimnasio_pg": gym_id, "estado": "Inactivo" if mostrar_inactivos else "Activo"}
     if search:
         # HU: tambien se busca por numero de ID (id_usuario_pg) exacto, no
-        # solo por nombre/correo -- para que recepcion lo use como atajo
-        # cuando el miembro da su numero en vez de su nombre.
-        # SCRUM-105: nombre insensible a mayusculas/acentos (patron_insensible);
-        # el email queda fuera de alcance a proposito (identificador tecnico).
+        # solo por nombre -- para que recepcion lo use como atajo cuando el
+        # miembro da su numero en vez de su nombre.
+        # SCRUM-105: nombre insensible a mayusculas/acentos (patron_insensible).
+        # El correo se excluyo del buscador a proposito (ene/2026): podia
+        # coincidir por casualidad con el texto buscado y confundirse con
+        # una coincidencia real de nombre o numero de socio.
         condiciones = [
             {"nombre": {"$regex": patron_insensible(search), "$options": "i"}},
-            {"email":  {"$regex": re.escape(search), "$options": "i"}},
         ]
         if search.isdigit():
             condiciones.append({"id_usuario_pg": int(search)})

@@ -318,6 +318,68 @@ class MercadoPagoPasarela(PasarelaBase):
             "finished":  "vencido",
         }.get((status or "").lower(), "pendiente")
 
+    # ── Point (terminal física) ──────────────────────────────────────────────
+    #
+    # Distinto de Checkout Pro (arriba): aquí el cobro YA se hizo por otro
+    # medio (efectivo, tarjeta capturada a mano, etc.) y lo único que se le
+    # pide a la terminal es que IMPRIMA un comprobante -- no vuelve a cobrar
+    # nada. Mercado Pago lo modela igual como un "payment_intent" enviado a
+    # un "device_id" concreto; una cuenta puede tener varias terminales, así
+    # que primero hay que listar los dispositivos vinculados y guardar cuál
+    # de ellos es el del gimnasio (ver owner_gym/pasarelas.py).
+    #
+    # Documentación: https://www.mercadopago.com.mx/developers/es/docs/mp-point/integration-api/intents/print-on-printer
+
+    def listar_dispositivos_point(self) -> list[dict]:
+        """Terminales Point vinculadas a esta cuenta de Mercado Pago."""
+        try:
+            r = requests.get(f"{_API}/point/integration-api/devices",
+                             headers=self._headers(), timeout=_TIMEOUT)
+        except requests.RequestException as exc:
+            raise PasarelaError(f"No se pudo consultar las terminales de Mercado Pago: {exc}") from exc
+
+        if r.status_code != 200:
+            logger.error("MP listar devices %s: %s", r.status_code, r.text[:400])
+            raise PasarelaError("Mercado Pago no devolvió la lista de terminales.")
+
+        devices = (r.json() or {}).get("devices") or []
+        return [{
+            "device_id":   d.get("id"),
+            "modelo":      d.get("pos_id") or d.get("id"),
+            "operando":    (d.get("operating_mode") or "").upper() == "PDV",
+        } for d in devices]
+
+    def crear_intento_pago_point(self, *, device_id: str, monto: float,
+                                 referencia: str, descripcion: str = "") -> dict:
+        """
+        Envía un monto a imprimir en la terminal `device_id`. No captura
+        tarjeta ni mueve dinero -- el pago real ya ocurrió antes, por el
+        medio que haya sido; esto es solo el comprobante físico.
+        """
+        self._requerir("access_token")
+        cuerpo = {
+            "amount": round(float(monto), 2),
+            "additional_info": {"external_reference": referencia, "print_on_terminal": True},
+        }
+        if descripcion:
+            cuerpo["additional_info"]["ticket_number"] = descripcion[:40]
+
+        try:
+            r = requests.post(
+                f"{_API}/point/integration-api/devices/{device_id}/payment-intents",
+                json=cuerpo, headers=self._headers(), timeout=_TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            raise PasarelaError(f"No se pudo contactar la terminal Point: {exc}") from exc
+
+        if r.status_code not in (200, 201):
+            logger.error("MP crear payment-intent %s: %s", r.status_code, r.text[:400])
+            raise PasarelaError(
+                "La terminal Point no aceptó la solicitud. Verifica que esté "
+                "encendida, conectada y en modo PDV (punto de venta)."
+            )
+        return r.json()
+
     # ── Helpers ──────────────────────────────────────────────────────────────
 
     @staticmethod

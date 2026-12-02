@@ -82,6 +82,13 @@ class ConfiguracionPasarela(db.Model):
     verificado_en  = db.Column(db.DateTime(timezone=True), nullable=True)
     ultimo_error   = db.Column(db.String(300), nullable=True)
 
+    # Id de la terminal física Mercado Pago Point vinculada a este gimnasio
+    # (solo aplica a proveedor="mercadopago"). Se obtiene con
+    # GET /point/integration-api/devices una vez que el access_token ya está
+    # guardado arriba -- ver services/payments/mercadopago.py::listar_dispositivos_point
+    # y owner_gym/pasarelas.py. Null mientras no se haya vinculado ninguna.
+    device_id_point = db.Column(db.String(60), nullable=True)
+
     # SCRUM-221 / HU-50, criterio 6 (ventana de enfriamiento de 24h): cuando
     # el propietario cambia la cuenta de cobro, el valor ANTERIOR de
     # `credenciales` se guarda aquí y `cambiado_en` marca cuándo pasó. Durante
@@ -118,6 +125,7 @@ class ConfiguracionPasarela(db.Model):
             "credencial_pista": pista,
             "verificado_en":  self.verificado_en.isoformat() if self.verificado_en else None,
             "ultimo_error":   self.ultimo_error,
+            "device_id_point": self.device_id_point,
         }
 
     def __repr__(self):

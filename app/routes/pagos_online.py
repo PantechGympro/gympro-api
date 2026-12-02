@@ -671,6 +671,11 @@ def _aplicar_membresia(tx: TransaccionPago, meta: dict) -> None:
         "fecha_pago":  datetime.now(),
         "referencia_pasarela": tx.referencia_pago or tx.referencia_externa,
         "id_transaccion":      tx.id,
+        # Para que este pago tambien se pueda filtrar por tipo de membresia
+        # en /api/pagos/todos (ver owner_gym/pagos.py). Sin actor: lo dispara
+        # el webhook de la pasarela, no un usuario de GymPro.
+        "id_membresia": tm.id,
+        "id_usuario_actor": None,
     })
 
     # Si ese miembro tenía una solicitud de renovación por confirmar (efectivo /
