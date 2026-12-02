@@ -1,4 +1,3 @@
-import re
 from flask import Blueprint, request, jsonify, g
 from flask_jwt_extended import jwt_required
 from datetime import datetime
@@ -63,12 +62,13 @@ def listar_miembros():
         # (patron_insensible, única fuente de esa lógica -- ver
         # utils/busqueda.py; MongoDB no tiene un equivalente a unaccent,
         # por eso el patrón se construye en Python en vez de delegarlo a
-        # la base). El email queda fuera de alcance a propósito
-        # (identificador técnico) y se sigue comparando tal cual.
-        regex_email = re.compile(re.escape(search), re.IGNORECASE)
+        # la base).
+        # El correo se saca a propósito del buscador (ene/2026): un correo
+        # que por coincidencia contuviera el texto buscado podía mezclarse
+        # con una coincidencia real de nombre o número de socio y confundir
+        # al staff. Ahora solo se busca por nombre o ID.
         filtro_miembros["$or"] = [
             {"nombre": {"$regex": patron_insensible(search), "$options": "i"}},
-            {"email":  regex_email},
         ]
         # Búsqueda exacta por ID (id_usuario_pg / "número de socio") cuando
         # el texto es solo dígitos -- mismo criterio que ya usa

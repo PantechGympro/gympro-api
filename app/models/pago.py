@@ -9,6 +9,20 @@ class Pago:
                  id_entrenador=None, fecha_pago=None, _id=None, **kwargs):
         # **kwargs absorbe campos extra del documento Mongo (id_gimnasio, estado, referencia, etc.)
         self._id = _id
+        # id_membresia (int de PG, TipoMembresia.id): antes no se guardaba en el
+        # Pago -- solo quedaba el nombre embebido en `concepto` (texto libre),
+        # lo que hacia imposible filtrar el historial de pagos por tipo de
+        # membresia. Se agrega aqui para los 3 caminos que crean un Pago
+        # (cobro manual: owner_gym/pagos.py::registrar_pago; confirmacion de
+        # pago pendiente: utils/pagos_pendientes.py::activar_renovacion; pago
+        # en linea: routes/pagos_online.py); los pagos historicos anteriores
+        # a este cambio quedan en None, el filtro simplemente no los incluye.
+        self.id_membresia = kwargs.get("id_membresia")
+        # Quien registro el cobro (Usuario.id de PG). Solo aplica al cobro
+        # manual y a la confirmacion de un pago pendiente -- un pago en linea
+        # (pagos_online.py) lo dispara el webhook de la pasarela, sin un
+        # usuario de GymPro detras, asi que ahi queda en None a proposito.
+        self.id_usuario_actor = kwargs.get("id_usuario_actor")
         self.id_miembro    = ObjectId(id_miembro) if isinstance(id_miembro, str) else id_miembro
         self.id_entrenador = ObjectId(id_entrenador) if isinstance(id_entrenador, str) and id_entrenador else id_entrenador
         self.monto         = float(monto)
@@ -56,6 +70,8 @@ class Pago:
             "tipo_pago": self.tipo_pago,
             "costo_inscripcion": self.costo_inscripcion,
             "referencia": self.referencia,
+            "id_membresia": self.id_membresia,
+            "id_usuario_actor": self.id_usuario_actor,
         }
 
     def save(self):
@@ -73,6 +89,8 @@ class Pago:
             "referencia":    self.referencia,
             "tipo_pago":         self.tipo_pago,
             "costo_inscripcion": self.costo_inscripcion,
+            "id_membresia":      self.id_membresia,
+            "id_usuario_actor":  self.id_usuario_actor,
         }
         
         if self._id:

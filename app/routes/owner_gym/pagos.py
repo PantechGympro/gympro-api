@@ -12,12 +12,16 @@ from app.models.miembro_membresia import MiembroMembresia
 from app.models.miembro import Miembro
 from app.models.pg.tipo_membresia import TipoMembresia
 from app.models.pg.gimnasio import Gimnasio
+from app.models.pg.usuario import Usuario
 from app.utils.tenant import require_tenant
 from app.utils.luhn import validar_luhn
 from app.utils.tenant import get_tenant_filter
 from app.utils.recibos import enviar_recibo_membresia, registrar_evento_transaccion
 from app.utils.security import require_role
 from app.constants.roles import ROL_PROPIETARIO, ROL_ADMINISTRADOR, ROL_RECEPCIONISTA
+from app.models.pg.pasarela_pago import ConfiguracionPasarela
+from app.services.payments import PasarelaError, pasarela_de_gimnasio
+from app.services.payments.mercadopago import MercadoPagoPasarela
 
 pagos_bp = Blueprint("pagos", __name__)
 
@@ -158,6 +162,16 @@ def registrar_pago():
             else f"Renovación de membresía — {tm.nombre}"
         )
 
+        # Quien hace el cobro -- se calcula aqui (antes de crear el Pago, no
+        # solo mas abajo para la bitacora) para poder guardarlo en el propio
+        # documento: antes no quedaba registrado en ningun lado quien habia
+        # registrado un pago en particular, solo en la bitacora general y sin
+        # vinculo directo al id del Pago.
+        try:
+            id_actor = int(get_jwt_identity())
+        except (TypeError, ValueError):
+            id_actor = None
+
         # 5. Crear el Pago con datos de PG TipoMembresia
         pago = Pago(
             id_miembro=(miembro._id if miembro else None),
@@ -169,6 +183,8 @@ def registrar_pago():
             costo_inscripcion=(monto_inscripcion if tipo_pago == "inscripcion" else None),
             referencia=(referencia or None),
             fecha_pago=fecha_pago_dt,
+            id_membresia=tm.id,
+            id_usuario_actor=id_actor,
         )
         pago.save()
 
@@ -230,10 +246,6 @@ def registrar_pago():
         except Exception as e:
             print(f"[pagos] Error enviando recibo: {e}")
 
-        try:
-            id_actor = int(get_jwt_identity())
-        except (TypeError, ValueError):
-            id_actor = None
         accion_evento = (
             "membresia.visita_cobrada" if tipo_pago == "visita"
             else "membresia.inscripcion_manual" if tipo_pago == "inscripcion"
@@ -584,6 +596,11 @@ def listar_todos_movimientos():
         page      = max(1, request.args.get("page", 1, type=int))
         tipo      = request.args.get("tipo", "todos")          # todos | membresia | venta
         categoria = (request.args.get("categoria") or "").strip()
+        # Filtro por tipo de membresia (id de TipoMembresia en PG). Solo tiene
+        # sentido sobre pagos de membresia -- se aplica al lado "membresia" del
+        # pipeline tanto si tipo=membresia como si tipo=todos; el lado "venta"
+        # de la union no se toca.
+        id_membresia = request.args.get("id_membresia", type=int)
         per_page  = min(50, max(1, request.args.get("per_page", 10, type=int)))
         skip      = (page - 1) * per_page
 
@@ -628,10 +645,14 @@ def listar_todos_movimientos():
         }
 
         # ── Construir pipeline según filtro de tipo ───────────────────────────
+        match_membresia = {"id_gimnasio": gym_id}
+        if id_membresia:
+            match_membresia["id_membresia"] = id_membresia
+
         if tipo == "membresia":
             # Solo pagos de membresías
             pipeline = [
-                {"$match": {"id_gimnasio": gym_id}},
+                {"$match": match_membresia},
                 {"$addFields": {
                     "_tipo":     {"$literal": "membresia"},
                     "_fecha_dt": {"$toDate": "$fecha_pago"},
@@ -667,7 +688,7 @@ def listar_todos_movimientos():
         else:
             # Todos: union de ambas colecciones
             pipeline = [
-                {"$match": {"id_gimnasio": gym_id}},
+                {"$match": match_membresia},
                 {"$addFields": {
                     "_tipo":     {"$literal": "membresia"},
                     "_fecha_dt": {"$toDate": "$fecha_pago"},
@@ -713,6 +734,21 @@ def listar_todos_movimientos():
                 full = f"{m.get('nombre', '')} {m.get('apellido', '')}".strip()
                 nombre_cache[str(m["_id"])] = full or "—"
 
+        # ── Batch-lookup de nombres de tipo de membresía ───────────────────────
+        # Los pagos guardados antes de este cambio no tienen id_membresia (queda
+        # None) -- membresia_cache.get(None) da None sin romper nada, el front
+        # simplemente no muestra la etiqueta para esos renglones históricos.
+        ids_membresia = {
+            doc["id_membresia"] for doc in docs
+            if doc.get("_tipo") == "membresia" and doc.get("id_membresia")
+        }
+        membresia_cache: dict = {}
+        if ids_membresia:
+            for tm_row in TipoMembresia.query.filter(
+                TipoMembresia.id.in_(ids_membresia), TipoMembresia.id_gimnasio == gym_id,
+            ).all():
+                membresia_cache[tm_row.id] = tm_row.nombre
+
         # ── Serializar ────────────────────────────────────────────────────────
         movimientos = []
         for doc in docs:
@@ -723,6 +759,7 @@ def listar_todos_movimientos():
             if doc_tipo == "membresia":
                 id_m   = doc.get("id_miembro")
                 nombre = nombre_cache.get(str(id_m), "—") if id_m else "—"
+                id_memb = doc.get("id_membresia")
                 movimientos.append({
                     "id":          str(doc["_id"]),
                     "tipo":        "membresia",
@@ -733,6 +770,8 @@ def listar_todos_movimientos():
                     "referencia":  doc.get("referencia") or None,
                     "fecha":       fecha_str,
                     "categoria":   None,
+                    "id_membresia":     id_memb,
+                    "membresia_nombre": membresia_cache.get(id_memb),
                 })
             else:
                 nombre  = (doc.get("nombre_miembro") or "").strip() or "Cliente general"
@@ -787,9 +826,257 @@ def listar_todos_movimientos():
             "monto_total": monto_total,
             "anios":       anios,
             "filtro":      {"tipo": tipo, "anio": anio, "mes": mes,
-                            "desde": desde_txt or None, "hasta": hasta_txt or None},
+                            "desde": desde_txt or None, "hasta": hasta_txt or None,
+                            "id_membresia": id_membresia},
         }), 200
 
     except Exception as e:
         print(f"Error en listar_todos_movimientos: {e}")
         return jsonify({"movimientos": [], "total": 0, "pages": 0, "page": 1}), 500
+
+
+def _formatear_fecha_corta(valor):
+    """"YYYY-MM-DD" o datetime -> "DD/MM/AAAA" (formato que usa el correo de
+    enviar_recibo_membresia). Cadena vacía si no hay nada que formatear."""
+    if isinstance(valor, datetime):
+        return valor.strftime("%d/%m/%Y")
+    if isinstance(valor, str) and valor:
+        try:
+            return datetime.strptime(valor[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+        except ValueError:
+            return valor
+    return ""
+
+
+@pagos_bp.route("/api/pagos/<id_pago>/detalle", methods=["GET"])
+@jwt_required()
+@require_tenant
+def detalle_pago(id_pago):
+    """
+    Vista ampliada de un pago de membresía para el panel de Pagos.
+
+    /api/pagos/todos ya trae lo necesario para la tabla (monto, método,
+    concepto como texto libre); esta ruta junta además quién es el miembro,
+    qué tipo de membresía pagó (de PG, no el texto libre de `concepto`),
+    quién registró el cobro y con qué vigencia quedó la membresía -- datos
+    que antes solo se podían reconstruir cruzando 3 colecciones a mano.
+    """
+    try:
+        oid = ObjectId(id_pago)
+    except (InvalidId, TypeError):
+        return jsonify({"error": "Id de pago inválido"}), 400
+
+    mdb = get_db()
+    gym_id = g.tenant_id
+    doc = mdb.pagos.find_one({"_id": oid, "id_gimnasio": gym_id})
+    if not doc:
+        return jsonify({"error": "Pago no encontrado"}), 404
+
+    miembro_info = None
+    if doc.get("id_miembro"):
+        m = mdb.miembros.find_one({"_id": doc["id_miembro"]})
+        if m:
+            miembro_info = {
+                "id":            str(m["_id"]),
+                "nombre":        f"{m.get('nombre', '')} {m.get('apellido', '')}".strip() or "—",
+                "email":         m.get("email"),
+                "id_usuario_pg": m.get("id_usuario_pg"),
+            }
+
+    membresia_info = None
+    if doc.get("id_membresia"):
+        tm = TipoMembresia.query.filter_by(id=doc["id_membresia"], id_gimnasio=gym_id).first()
+        if tm:
+            membresia_info = {
+                "id": tm.id, "nombre": tm.nombre, "precio": float(tm.precio),
+                "duracion_meses": tm.duracion_meses, "unidad_duracion": tm.unidad_duracion,
+            }
+
+    actor_info = None
+    if doc.get("id_usuario_actor"):
+        u = Usuario.query.get(doc["id_usuario_actor"])
+        if u:
+            actor_info = {"id": u.id, "nombre": u.nombre}
+
+    # Vigencia resultante: la membresía que este pago activó. Se enlaza por
+    # mejor esfuerzo (id_miembro + id_membresia + fecha_inicio más cercana a
+    # la fecha del pago) porque Pago no guarda un FK directo a
+    # MiembroMembresia -- son dos escrituras separadas del mismo request que
+    # nunca se vincularon entre sí con un id compartido.
+    vigencia = None
+    if doc.get("id_miembro") and doc.get("id_membresia"):
+        candidatas = list(mdb.miembro_membresia.find({
+            "id_miembro": doc["id_miembro"], "id_membresia": doc["id_membresia"],
+        }))
+        if candidatas:
+            fecha_pago = doc.get("fecha_pago")
+            if isinstance(fecha_pago, str):
+                try:
+                    fecha_pago = datetime.strptime(fecha_pago[:10], "%Y-%m-%d")
+                except ValueError:
+                    fecha_pago = None
+
+            def _inicio(mm):
+                f = mm.get("fecha_inicio")
+                if isinstance(f, str):
+                    try:
+                        return datetime.strptime(f[:10], "%Y-%m-%d")
+                    except ValueError:
+                        return None
+                return f
+
+            if fecha_pago:
+                candidatas.sort(
+                    key=lambda mm: abs(((_inicio(mm) or fecha_pago) - fecha_pago).total_seconds())
+                )
+            mm = candidatas[0]
+            vigencia = {
+                "fecha_inicio": _formatear_fecha_corta(mm.get("fecha_inicio")),
+                "fecha_fin":    _formatear_fecha_corta(mm.get("fecha_fin")),
+                "estado":       mm.get("estado"),
+            }
+
+    fecha_pago = doc.get("fecha_pago")
+    return jsonify({
+        "id":                  str(doc["_id"]),
+        "monto":               doc.get("monto"),
+        "metodo_pago":         doc.get("metodo_pago"),
+        "concepto":            doc.get("concepto"),
+        "tipo_pago":           doc.get("tipo_pago", "renovacion"),
+        "costo_inscripcion":   doc.get("costo_inscripcion"),
+        "referencia":          doc.get("referencia"),
+        "referencia_pasarela": doc.get("referencia_pasarela"),
+        "fecha_pago":          fecha_pago.isoformat() if hasattr(fecha_pago, "isoformat") else str(fecha_pago or ""),
+        "miembro":             miembro_info,
+        "membresia":           membresia_info,
+        "registrado_por":      actor_info,
+        "vigencia":            vigencia,
+    }), 200
+
+
+@pagos_bp.route("/api/pagos/<id_pago>/reenviar-recibo", methods=["POST"])
+@jwt_required()
+@require_role(ROL_PROPIETARIO, ROL_ADMINISTRADOR, ROL_RECEPCIONISTA)
+@require_tenant
+def reenviar_recibo_pago(id_pago):
+    """
+    Reenvía por correo el comprobante de un pago de membresía ya registrado.
+
+    Pedido explícito del dueño: hasta ahora el recibo solo salía UNA vez, en
+    el momento del cobro (ver registrar_pago/activar_renovacion), así que si
+    el miembro lo perdió o dio un correo equivocado no había forma de
+    volver a mandarlo sin editar el pago para disparar el envío otra vez.
+    """
+    try:
+        oid = ObjectId(id_pago)
+    except (InvalidId, TypeError):
+        return jsonify({"error": "Id de pago inválido"}), 400
+
+    mdb = get_db()
+    gym_id = g.tenant_id
+    doc = mdb.pagos.find_one({"_id": oid, "id_gimnasio": gym_id})
+    if not doc:
+        return jsonify({"error": "Pago no encontrado"}), 404
+    if not doc.get("id_miembro"):
+        return jsonify({"error": "Este cobro no está asociado a un miembro con correo"}), 400
+
+    miembro = mdb.miembros.find_one({"_id": doc["id_miembro"]})
+    if not miembro or not miembro.get("email"):
+        return jsonify({"error": "El miembro no tiene correo registrado"}), 400
+
+    tm = None
+    if doc.get("id_membresia"):
+        tm = TipoMembresia.query.filter_by(id=doc["id_membresia"], id_gimnasio=gym_id).first()
+    membresia_nombre = tm.nombre if tm else (doc.get("concepto") or "Membresía")
+
+    # La vigencia más reciente del miembro -- lo más cercano a "con qué
+    # quedó" sin el enlace exacto que describe detalle_pago() arriba.
+    mm = mdb.miembro_membresia.find_one(
+        {"id_miembro": doc["id_miembro"]}, sort=[("fecha_inicio", -1)]
+    )
+    fecha_inicio_str = _formatear_fecha_corta(mm.get("fecha_inicio")) if mm else ""
+    fecha_fin_str    = _formatear_fecha_corta(mm.get("fecha_fin")) if mm else ""
+
+    fecha_pago = doc.get("fecha_pago")
+    fecha_dt = fecha_pago if isinstance(fecha_pago, datetime) else datetime.now()
+
+    try:
+        enviar_recibo_membresia(
+            gym_id,
+            numero=str(doc["_id"])[-8:].upper(),
+            fecha_str=fecha_dt.strftime("%d/%m/%Y %H:%M"),
+            membresia_nombre=membresia_nombre,
+            monto=doc.get("monto", 0),
+            metodo_pago=doc.get("metodo_pago", ""),
+            fecha_inicio_str=fecha_inicio_str, fecha_fin_str=fecha_fin_str,
+            nombre_miembro=miembro.get("nombre", "") or "",
+            email_miembro=miembro.get("email"),
+            referencia_pasarela=doc.get("referencia_pasarela") or doc.get("referencia"),
+            tipo_pago=doc.get("tipo_pago", "renovacion"),
+            costo_inscripcion=doc.get("costo_inscripcion"),
+        )
+    except Exception as e:
+        print(f"[pagos] Error reenviando recibo: {e}")
+        return jsonify({"error": "No se pudo enviar el correo. Intenta de nuevo en un momento."}), 502
+
+    try:
+        id_actor = int(get_jwt_identity())
+    except (TypeError, ValueError):
+        id_actor = None
+    registrar_evento_transaccion(
+        "membresia.recibo_reenviado", id_usuario_actor=id_actor, id_gimnasio=gym_id,
+        detalle={"id_pago": str(oid), "email": miembro.get("email")},
+    )
+
+    return jsonify({"msg": "Comprobante reenviado"}), 200
+
+
+@pagos_bp.route("/api/pagos/<id_pago>/imprimir-point", methods=["POST"])
+@jwt_required()
+@require_role(ROL_PROPIETARIO, ROL_ADMINISTRADOR, ROL_RECEPCIONISTA)
+@require_tenant
+def imprimir_pago_en_terminal(id_pago):
+    """
+    Envía el monto de un pago ya cobrado a la terminal física Mercado Pago
+    Point del gimnasio, para que imprima el comprobante al instante para
+    quien lo pida en papel. Requiere que el gimnasio ya tenga Mercado Pago
+    configurado y una terminal vinculada (ver device_id_point en
+    ConfiguracionPasarela y owner_gym/pasarelas.py).
+
+    OJO: esto NO vuelve a cobrar nada -- el pago ya está hecho (efectivo,
+    tarjeta u otro medio) y registrado en `pagos`. Lo único que hace la
+    terminal aquí es IMPRIMIR un comprobante con ese monto, vía la Point
+    Integration API de Mercado Pago (services/payments/mercadopago.py).
+    """
+    try:
+        oid = ObjectId(id_pago)
+    except (InvalidId, TypeError):
+        return jsonify({"error": "Id de pago inválido"}), 400
+
+    mdb = get_db()
+    gym_id = g.tenant_id
+    doc = mdb.pagos.find_one({"_id": oid, "id_gimnasio": gym_id})
+    if not doc:
+        return jsonify({"error": "Pago no encontrado"}), 404
+
+    cfg = ConfiguracionPasarela.query.filter_by(id_gimnasio=gym_id, proveedor="mercadopago").first()
+    if not cfg or not cfg.device_id_point:
+        return jsonify({
+            "error": "No hay una terminal Mercado Pago Point vinculada. "
+                     "Configúrala en Configuración → Pagos en línea.",
+        }), 409
+
+    try:
+        pasarela, _cfg = pasarela_de_gimnasio(gym_id, "mercadopago")
+        if not isinstance(pasarela, MercadoPagoPasarela):
+            raise PasarelaError("Proveedor inesperado")
+        resultado = pasarela.crear_intento_pago_point(
+            device_id=cfg.device_id_point,
+            monto=float(doc.get("monto", 0)),
+            referencia=str(doc["_id"]),
+            descripcion=(doc.get("concepto") or "Pago GymPro")[:100],
+        )
+    except PasarelaError as exc:
+        return jsonify({"error": str(exc)}), 502
+
+    return jsonify({"msg": "Comprobante enviado a la terminal", "intento": resultado}), 200
