@@ -192,8 +192,10 @@ def buscar_para_checkin():
     calculado para que la pantalla avise ANTES de intentar el check-in.
 
     Query:
-      q         (opcional) nombre, correo, teléfono o número de socio. Con 2+
-                caracteres (o un número de socio) filtra; sin él devuelve el
+      q         (opcional) nombre, teléfono o número de socio -- el correo se
+                excluyó a propósito (ene/2026) para no confundirlo con una
+                coincidencia de nombre/ID. Con 2+ caracteres (o un número de
+                socio) filtra; sin él devuelve el
                 padrón completo del gimnasio, ordenado por nombre, para que la
                 pantalla nunca se vea vacía.
       page      (int)  — default 1.
@@ -209,7 +211,6 @@ def buscar_para_checkin():
     if len(q) >= 2 or q.isdigit():
         condiciones = [
             {"nombre":   {"$regex": patron_insensible(q), "$options": "i"}},
-            {"email":    {"$regex": re.escape(q), "$options": "i"}},
             {"telefono": {"$regex": re.escape(q)}},
         ]
         if q.isdigit():

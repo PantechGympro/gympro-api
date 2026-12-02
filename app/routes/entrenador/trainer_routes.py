@@ -1,4 +1,3 @@
-import re
 from flask import Blueprint, jsonify, request, g
 from flask_jwt_extended import jwt_required, get_jwt_identity, get_jwt
 from bson.objectid import ObjectId
@@ -181,12 +180,12 @@ def get_trainer_clients():
         }
         if search:
             # SCRUM-105: nombre insensible a mayusculas/acentos (patron_insensible).
-            # Tambien se busca por email (tal cual, es un identificador tecnico) y,
-            # si el texto son solo digitos, por numero de socio (id_usuario_pg) --
+            # El correo se excluyo a proposito (ene/2026) para no confundirlo
+            # con una coincidencia de nombre/ID -- si el texto son solo
+            # digitos, se busca ademas por numero de socio (id_usuario_pg) --
             # mismo criterio que owner_gym/miembros.py y recepcionista_routes.py.
             or_clientes = [
                 {"nombre": {"$regex": patron_insensible(search), "$options": "i"}},
-                {"email":  {"$regex": re.escape(search), "$options": "i"}},
             ]
             if search.strip().isdigit():
                 or_clientes.append({"id_usuario_pg": int(search.strip())})

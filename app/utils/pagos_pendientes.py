@@ -150,7 +150,7 @@ def notificar_miembro(db, id_gimnasio, id_miembro_pg, tipo, titulo, mensaje,
 # ── Renovación de membresía ──────────────────────────────────────────────────
 def activar_renovacion(mdb, id_gimnasio, miembro, *, id_membresia, nombre, duracion_meses,
                        monto, metodo_pago, referencia=None, ahora=None,
-                       unidad_duracion="meses"):
+                       unidad_duracion="meses", id_usuario_actor=None):
     """
     Activa la membresía y deja el pago registrado. Es la ÚNICA implementación de
     "renovar": la usa tanto la confirmación del personal como cualquier otro
@@ -180,6 +180,8 @@ def activar_renovacion(mdb, id_gimnasio, miembro, *, id_membresia, nombre, durac
         "monto": float(monto), "metodo_pago": metodo_pago,
         "concepto": f"Renovación {nombre}", "fecha_pago": ahora,
         "referencia": referencia or None,
+        "id_membresia": id_membresia,
+        "id_usuario_actor": id_usuario_actor,
     })
     return {"fecha_inicio": fecha_inicio, "fecha_fin": fecha_fin, "id_pago": pago.inserted_id}
 
@@ -298,6 +300,7 @@ def confirmar_renovacion(mdb, solicitud, id_actor, nombre_actor, *, ahora=None):
             # Las solicitudes creadas antes de esta funcionalidad no tienen
             # unidad_duracion guardada: eran todas mensuales.
             unidad_duracion=solicitud.get("unidad_duracion", "meses"),
+            id_usuario_actor=id_actor,
         )
     except Exception:
         # No dejar la solicitud "confirmada" sin membresía: se devuelve a pendiente
