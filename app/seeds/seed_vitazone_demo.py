@@ -419,6 +419,8 @@ def generar_historial_miembro(mdb, gym, usuario, miembro_doc, tm_list, fecha_ini
             "monto": float(tm.precio),
             "metodo_pago": RNG.choice(METODOS_PAGO),
             "concepto": f"Membresia {tm.nombre}",
+            # id_membresia (dic/2026): ver nota equivalente en seed_demo_gym.py.
+            "id_membresia": tm.id,
             "fecha_pago": f_dt,
             "estado": "Pagado",
             "referencia": f"REF{RNG.randint(100000, 999999)}",
