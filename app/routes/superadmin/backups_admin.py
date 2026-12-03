@@ -32,50 +32,21 @@ from app.backups.service import (
     HISTORY_FILE,
     load_history,
     save_history,
+    get_schedule_config,
+    save_schedule_config,
 )
 from app.backups.restore_service import restore_backup_file, RESTORABLE_EXTS
 from app.utils.security import require_role
-from app.routes.ia.spark_config import get_mongo_db
 
 backups_admin_bp = Blueprint("backups_admin", __name__)
-
-# Clave del documento de configuración de programación en MongoDB
-_SCHEDULE_DOC_ID = "backup_schedule_config"
-_SCHEDULE_COLLECTION = "backups_config"
 
 # Límite de tamaño para restauración por upload externo (dumps grandes).
 # Se aplica por-request, no afecta el MAX_CONTENT_LENGTH global (15 MB).
 _MAX_RESTORE_UPLOAD = 1024 * 1024 * 1024  # 1 GB
 
-
-# ─────────────────────────────────────────────────────────────────────────────
-# HELPERS
-# ─────────────────────────────────────────────────────────────────────────────
-
-def _get_schedule_config() -> dict:
-    """Lee la configuración de programación desde MongoDB."""
-    try:
-        mdb = get_mongo_db()
-        doc = mdb[_SCHEDULE_COLLECTION].find_one({"_id": _SCHEDULE_DOC_ID}) or {}
-        doc.pop("_id", None)
-        return doc or {
-            "enabled":      True,
-            "cron":         "0 3 * * *",   # 3:00 AM diario
-            "tipo_default": "incremental",
-            "full_dia":     "sunday",       # backup full los domingos
-            "retener_dias": 30,
-        }
-    except Exception:
-        return {}
-
-
-def _save_schedule_config(config: dict) -> None:
-    mdb = get_mongo_db()
-    mdb[_SCHEDULE_COLLECTION].replace_one(
-        {"_id": _SCHEDULE_DOC_ID},
-        {"_id": _SCHEDULE_DOC_ID, **config, "updated_at": datetime.utcnow()},
-        upsert=True,
-    )
+# get_schedule_config()/save_schedule_config() ahora viven en
+# app.backups.service (único lugar que las lee Y las escribe -- ver
+# tick_backups_automaticos, registrado en notifications.py::init_scheduler).
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -256,7 +227,7 @@ def delete_historial_entry(job_id: str):
 @require_role("superadmin")
 def get_schedule():
     """Devuelve la configuración actual de programación de backups automáticos."""
-    config = _get_schedule_config()
+    config = get_schedule_config()
     return jsonify(config), 200
 
 
@@ -270,17 +241,24 @@ def update_schedule():
     Body JSON (todos los campos son opcionales):
         {
             "enabled":      true,
-            "cron":         "0 3 * * *",   expresión cron (referencial, el scheduler se configura externamente)
+            "cron":         "0 3 * * *",   solo se usa hora:minuto -- el dia de
+                                            la semana del backup "full" es `full_dia`
             "tipo_default": "incremental",
             "full_dia":     "sunday",
             "retener_dias": 30
         }
+
+    Esta configuración SI dispara backups solos: la lee cada hora
+    tick_backups_automaticos() (app/backups/service.py), registrado en
+    notifications.py::init_scheduler(). Guardar aquí un cambio (por ejemplo
+    mover la hora o apagar `enabled`) aplica desde el siguiente tick en
+    punto, sin reiniciar el servidor.
     """
     data = request.get_json() or {}
     if not data:
         return jsonify({"msg": "Body vacío"}), 400
 
-    config = _get_schedule_config()
+    config = get_schedule_config()
 
     if "enabled"      in data: config["enabled"]      = bool(data["enabled"])
     if "cron"         in data: config["cron"]         = str(data["cron"])
@@ -291,7 +269,7 @@ def update_schedule():
     if "full_dia"     in data: config["full_dia"]     = str(data["full_dia"])
     if "retener_dias" in data: config["retener_dias"] = int(data["retener_dias"])
 
-    _save_schedule_config(config)
+    save_schedule_config(config)
     return jsonify({"msg": "Configuración guardada.", **config}), 200
 
 

@@ -5,7 +5,7 @@ import json
 import tarfile
 import pandas as pd
 from fpdf import FPDF
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 
 def _now_iso():
@@ -20,6 +20,7 @@ from bson.objectid import ObjectId
 from app.extensions import mail
 from app.utils.email_remitentes import remitente_app
 from app.mongo import get_db
+from app.utils.timezone import local_now_naive
 
 # ================= CONFIG =================
 
@@ -116,10 +117,21 @@ def _find_and_delete(filename: str) -> None:
             return
 
 
-def cleanup_old_backups(max_keep: int = 3) -> None:
+def cleanup_old_backups(max_keep: int = 3, retener_dias: int | None = None) -> None:
     """
-    Mantiene solo los últimos `max_keep` backups completados en disco e historial.
-    Elimina los archivos físicos de los backups que quedan fuera del límite.
+    Purga backups viejos de disco e historial.
+
+    Si `retener_dias` viene (configurable por el superadmin en
+    /api/superadmin/backups/schedule -- ver service.get_schedule_config()),
+    se usa ESE criterio: se conserva cualquier backup completado dentro de
+    los últimos `retener_dias` días, sin importar cuántos sean. Si no viene
+    (o es None/0), se cae al criterio anterior por conteo fijo (`max_keep`
+    más recientes) -- así una llamada vieja a cleanup_old_backups(max_keep=N)
+    sigue funcionando igual que antes.
+
+    SIEMPRE se conserva al menos 1 backup completado (el más reciente),
+    aunque ya haya vencido su retención -- nunca dejar la plataforma con
+    cero puntos de restauración por una purga.
     Los registros de error se purgan a un máximo de 5 para no ensuciar el historial.
     """
     history = load_history()
@@ -127,8 +139,29 @@ def cleanup_old_backups(max_keep: int = 3) -> None:
     completed = [h for h in history if h.get("status") == "completado"]
     errors    = [h for h in history if h.get("status") == "error"]
 
-    # Backups a eliminar (los más antiguos que excedan el límite)
-    to_remove = completed[max_keep:]
+    if retener_dias:
+        limite = local_now_naive() - timedelta(days=retener_dias)
+
+        def _fecha_de(h):
+            try:
+                return datetime.fromisoformat(h.get("date", ""))
+            except (TypeError, ValueError):
+                return None
+
+        dentro_de_plazo = []
+        fuera_de_plazo = []
+        for h in completed:
+            f = _fecha_de(h)
+            (dentro_de_plazo if (f is None or f >= limite) else fuera_de_plazo).append(h)
+        # Piso de seguridad: conservar siempre al menos 1, aunque todos hayan vencido.
+        if not dentro_de_plazo and fuera_de_plazo:
+            dentro_de_plazo = [fuera_de_plazo.pop(0)]
+        completed_a_conservar = dentro_de_plazo
+        to_remove = fuera_de_plazo
+    else:
+        completed_a_conservar = completed[:max_keep]
+        # Backups a eliminar (los más antiguos que excedan el límite)
+        to_remove = completed[max_keep:]
 
     for entry in to_remove:
         for fname in (entry.get("files") or {}).values():
@@ -137,7 +170,7 @@ def cleanup_old_backups(max_keep: int = 3) -> None:
 
     # Reconstruir historial limpio
     new_history = sorted(
-        completed[:max_keep] + errors[:5],
+        completed_a_conservar + errors[:5],
         key=lambda h: h.get("date", ""),
         reverse=True,
     )
@@ -710,9 +743,11 @@ def run_backup(job_id: str, backup_type: str, app):
             backup_state["progress_percentage"] = 100
             backup_state["last_backup"] = datetime.now(timezone.utc)
 
-            # Purgar backups viejos — mantener solo los 3 más recientes
+            # Purgar backups viejos -- respeta "retener_dias" configurado por
+            # el superadmin (antes se ignoraba por completo; ver get_schedule_config()).
             try:
-                cleanup_old_backups(max_keep=3)
+                _cfg = get_schedule_config()
+                cleanup_old_backups(max_keep=3, retener_dias=_cfg.get("retener_dias"))
             except Exception as cleanup_err:
                 print(f"[backup cleanup] Error al purgar: {cleanup_err}")
 
@@ -731,3 +766,127 @@ def run_backup(job_id: str, backup_type: str, app):
 
         finally:
             backup_state["is_running"] = False
+
+
+# ═════════════════════════════════════════════════════════════════════════
+# Programación de backups automáticos (superadmin/backups_admin.py expone
+# GET/POST /api/superadmin/backups/schedule sobre esta misma configuración).
+#
+# Antes esta config se guardaba en Mongo pero NADA la leía para disparar un
+# backup -- el propio docstring del endpoint lo admitía: "el scheduler se
+# configura externamente". Nadie configuraba nada externo: la pantalla de
+# "Programar backups" del superadmin no hacía nada. Se agrega aquí el job
+# que sí la lee y dispara, con el mismo patrón ya usado para
+# tick_reportes_automaticos() (notifications.py::init_scheduler): un tick
+# cada hora en punto que decide, leyendo la config fresca de Mongo, si a
+# esta hora y en este momento le toca correr.
+# ═════════════════════════════════════════════════════════════════════════
+
+SCHEDULE_COLLECTION = "backups_config"
+SCHEDULE_DOC_ID = "backup_schedule_config"
+
+_DIAS_SEMANA_EN = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def get_schedule_config() -> dict:
+    """Lee la configuración de programación de backups desde MongoDB."""
+    defaults = {
+        "enabled":      True,
+        "cron":         "0 3 * * *",   # 3:00 AM diario
+        "tipo_default": "incremental",
+        "full_dia":     "sunday",       # backup full los domingos
+        "retener_dias": 30,
+    }
+    try:
+        db = get_db()
+        doc = db[SCHEDULE_COLLECTION].find_one({"_id": SCHEDULE_DOC_ID}) or {}
+        doc.pop("_id", None)
+        return {**defaults, **doc} if doc else defaults
+    except Exception:
+        return defaults
+
+
+def save_schedule_config(config: dict) -> None:
+    db = get_db()
+    db[SCHEDULE_COLLECTION].replace_one(
+        {"_id": SCHEDULE_DOC_ID},
+        {"_id": SCHEDULE_DOC_ID, **config, "updated_at": datetime.now(timezone.utc)},
+        upsert=True,
+    )
+
+
+def _parsear_hora_cron(cron: str) -> tuple[int, int]:
+    """
+    Extrae (minuto, hora) de una expresión cron de 5 campos ("M H * * *").
+    Solo se usa minuto/hora -- el día de la semana para el backup "full" lo
+    decide por separado el campo `full_dia` (más legible en la UI que un
+    campo cron de día-de-semana). Ante cualquier formato inesperado, cae al
+    default documentado (3:00 AM) en vez de fallar el tick completo.
+    """
+    try:
+        partes = (cron or "").split()
+        minuto, hora = int(partes[0]), int(partes[1])
+        if 0 <= minuto <= 59 and 0 <= hora <= 23:
+            return minuto, hora
+    except (ValueError, IndexError):
+        pass
+    return 0, 3
+
+
+def _ya_corrio_backup_hoy() -> bool:
+    """True si ya hay un backup 'completado' con fecha de hoy (hora local)."""
+    hoy_str = local_now_naive().strftime("%Y-%m-%d")
+    for h in load_history():
+        if h.get("status") == "completado" and str(h.get("date", "")).startswith(hoy_str):
+            return True
+    return False
+
+
+def tick_backups_automaticos(app=None):
+    """
+    Corre cada hora en punto (registrado en notifications.py::init_scheduler).
+    Si la programación está activa y la hora local actual coincide con la
+    hora configurada, y no se ha corrido ya un backup hoy, dispara uno:
+    "full" si hoy es `full_dia`, si no `tipo_default`.
+
+    No se encola en un hilo aparte (a diferencia de /backups/trigger, que sí
+    lo hace para no bloquear la respuesta HTTP) -- el propio worker de
+    APScheduler ya corre en su propio hilo, así que bloquearlo mientras dura
+    el backup es exactamente lo esperado, mismo criterio que
+    tick_reportes_automaticos().
+    """
+    ctx = app.app_context() if app else None
+    if ctx:
+        ctx.push()
+    try:
+        if backup_state.get("is_running"):
+            return {"omitido": "ya hay un backup en curso"}
+
+        config = get_schedule_config()
+        if not config.get("enabled", True):
+            return {"omitido": "programación deshabilitada"}
+
+        _minuto, hora_cfg = _parsear_hora_cron(config.get("cron"))
+        ahora = local_now_naive()
+        if ahora.hour != hora_cfg:
+            return {"omitido": f"no es la hora configurada ({hora_cfg:02d}:00, ahora {ahora.hour:02d}:00)"}
+
+        if _ya_corrio_backup_hoy():
+            return {"omitido": "ya se corrió un backup hoy"}
+
+        full_dia = (config.get("full_dia") or "sunday").strip().lower()
+        hoy_es_full_dia = _DIAS_SEMANA_EN[ahora.weekday()] == full_dia
+        tipo = "full" if hoy_es_full_dia else config.get("tipo_default", "incremental")
+        if tipo not in ("full", "incremental", "differential"):
+            tipo = "incremental"
+
+        job_id = f"auto_job_{ahora.strftime('%Y%m%d%H%M%S')}"
+        print(f"[backups] Disparando backup automático programado: tipo={tipo} job_id={job_id}")
+        run_backup(job_id, tipo, app)
+        return {"disparado": True, "tipo": tipo, "job_id": job_id}
+    except Exception as e:
+        print(f"[backups] Error en tick_backups_automaticos: {e}")
+        return {"error": str(e)}
+    finally:
+        if ctx:
+            ctx.pop()

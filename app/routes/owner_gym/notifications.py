@@ -348,11 +348,25 @@ def init_scheduler(app):
             kwargs={"app": app},
         )
 
+        # Backups automaticos programables (superadmin/backups_admin.py ->
+        # GET/POST /api/superadmin/backups/schedule). Igual que
+        # reportes_automaticos: corre cada hora y es la funcion quien decide,
+        # leyendo la config guardada en Mongo, si a esta hora le toca.
+        from app.backups.service import tick_backups_automaticos
+        scheduler.add_job(
+            func=tick_backups_automaticos,
+            trigger=CronTrigger(minute=0),
+            id="backups_automaticos",
+            name="Backups automaticos (programables desde superadmin)",
+            replace_existing=True,
+            kwargs={"app": app},
+        )
+
         scheduler.start()
         _scheduler_status["activo"] = True
         app.logger.info("[Scheduler] Tareas registradas: 'notif_vencimientos' (08:00 MX), "
                         "'billing_auto_renovacion' (03:00 MX), 'recordatorios_citas' (09:00 MX), "
-                        "'aviso_no_asistio' (21:00 MX) "
+                        "'aviso_no_asistio' (21:00 MX), 'backups_automaticos' (cada hora, segun config) "
                         "y 'reportes_automaticos' (cada hora, segun hora_envio de cada config)")
 
     except ImportError:
