@@ -209,7 +209,7 @@ def enviar_recibo_membresia(id_gimnasio, *, numero, fecha_str, membresia_nombre,
         lineas_html=filas,
         total_label="TOTAL PAGADO",
         total=monto,
-        destinatario_label=(f"Miembro: <strong style=\'color:#f1f5f9\'>{nombre_miembro}</strong>" if (nombre_miembro and not es_visita) else None),
+        destinatario_label=(f"Socio: <strong style=\'color:#f1f5f9\'>{nombre_miembro}</strong>" if (nombre_miembro and not es_visita) else None),
         pie_extra=pie,
     )
     destinatarios = [email_miembro, _owner_email(id_gimnasio)]
@@ -227,7 +227,7 @@ def enviar_recibo_lote_capacidad(id_gimnasio, *, numero, fecha_str, cantidad_mie
     para ampliar su propio tope, asi que el recibo va solo al propietario.
     """
     filas = f"""<tr>
-              <td style="padding:6px 10px;border-bottom:1px solid #2d3148">+{cantidad_miembros} miembros ({'anual' if ciclo == 'anual' else 'mensual'})</td>
+              <td style="padding:6px 10px;border-bottom:1px solid #2d3148">+{cantidad_miembros} socios ({'anual' if ciclo == 'anual' else 'mensual'})</td>
               <td style="padding:6px 10px;border-bottom:1px solid #2d3148;text-align:right;color:#10b981;font-weight:700">{_fmt(monto)}</td>
             </tr>
             <tr>

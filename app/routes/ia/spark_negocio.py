@@ -186,7 +186,7 @@ def _rfm(gym_id):
         ultima = _parse_fecha(a.get("ultima"))
         recency = (ahora - ultima).days if ultima else 999
         base.append({
-            "nombre":       nombres.get(mid, "Miembro"),
+            "nombre":       nombres.get(mid, "Socio"),
             "recency_dias": recency,
             "visitas":      int(a.get("visitas", 0)),
             "gastado":      round(pagos_map.get(mid, 0.0), 2),
@@ -260,7 +260,7 @@ def _fuerza(gym_id):
 
     for e in entrenos:
         mid = str(e.get("id_miembro"))
-        nombre_m = nombres.get(mid, "Miembro")
+        nombre_m = nombres.get(mid, "Socio")
         for ej in (e.get("ejercicios") or []):
             nombre_ej = (ej.get("nombre") or "").strip()
             if not nombre_ej:
