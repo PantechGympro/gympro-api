@@ -141,7 +141,29 @@ def registrar_pago():
         #     "visita" es el cobro Sin miembro: no es una renovacion (no hay
         #     membresia previa) ni una inscripcion (no se va a dar de alta a
         #     nadie), asi que se fuerza sin importar lo que mande el cliente.
-        tipo_pago = "visita" if sin_miembro else data.get("tipo_pago", "renovacion")
+        tipo_pago_raw = data.get("tipo_pago")
+        if sin_miembro:
+            tipo_pago = "visita"
+        else:
+            # Regla estricta (dic/2026, tras la mitigación de datos en Santa
+            # Ana): un miembro sin NINGÚN pago ni membresía previa es, por
+            # definición, una alta nueva. Dejar "renovacion" como default
+            # silencioso fue exactamente el origen del 73% (128/176) de
+            # inscripciones mal etiquetadas que se corrigieron en esa
+            # mitigación -- el staff simplemente no cambiaba el combo. Ahora
+            # se exige elegir "inscripcion" explícitamente; si no, se
+            # rechaza en vez de guardar mal el dato.
+            es_primera_vez = (
+                mdb.pagos.find_one({"id_miembro": miembro._id}) is None
+                and mdb.miembro_membresia.find_one({"id_miembro": miembro._id}) is None
+            )
+            if es_primera_vez and tipo_pago_raw != "inscripcion":
+                return jsonify({
+                    "error": "Este miembro no tiene pagos ni membresías previas: "
+                             "debe registrarse como 'Inscripción y primer pago', no 'Renovación'.",
+                }), 400
+            tipo_pago = tipo_pago_raw or "renovacion"
+
         if tipo_pago not in ("renovacion", "inscripcion", "visita"):
             return jsonify({"error": "tipo_pago inválido (usar renovacion, inscripcion o visita)"}), 400
 
@@ -152,7 +174,10 @@ def registrar_pago():
                 monto_inscripcion = float(data.get("costo_inscripcion"))
             except (TypeError, ValueError):
                 monto_inscripcion = -1.0
-            if monto_inscripcion <= 0:
+            # Antes exigía > 0: eso empujaba al staff a usar "renovacion" como
+            # workaround cuando la inscripción era gratuita (promoción). Ahora
+            # solo se exige que el campo venga informado (>= 0).
+            if monto_inscripcion < 0:
                 return jsonify({"error": "Falta el costo de inscripción"}), 400
         monto_total = monto_membresia + monto_inscripcion
 
@@ -208,8 +233,8 @@ def registrar_pago():
             mm = MiembroMembresia(
                 id_miembro=miembro._id,
                 id_membresia=tm.id,
-                fecha_inicio=inicio.strftime('%Y-%m-%d'),
-                fecha_fin=fin.strftime('%Y-%m-%d'),
+                fecha_inicio=datetime.combine(inicio, datetime.min.time()),
+                fecha_fin=datetime.combine(fin, datetime.min.time()),
                 estado="Activa"
             )
             mm.save()
@@ -392,8 +417,8 @@ def editar_pago(id_pago):
                             mdb.miembro_membresia.update_one(
                                 {"_id": mm["_id"]},
                                 {"$set": {
-                                    "fecha_inicio": (mm_inicio + timedelta(days=delta_dias)).strftime("%Y-%m-%d"),
-                                    "fecha_fin":    (mm_fin    + timedelta(days=delta_dias)).strftime("%Y-%m-%d"),
+                                    "fecha_inicio": datetime.combine(mm_inicio + timedelta(days=delta_dias), datetime.min.time()),
+                                    "fecha_fin":    datetime.combine(mm_fin    + timedelta(days=delta_dias), datetime.min.time()),
                                 }},
                             )
                         except (ValueError, TypeError):
@@ -405,9 +430,20 @@ def editar_pago(id_pago):
             id_actor = int(get_jwt_identity())
         except (TypeError, ValueError):
             id_actor = None
+        def _jsonable(v):
+            if isinstance(v, datetime):
+                return v.isoformat()
+            if hasattr(v, "isoformat"):  # date
+                return v.isoformat()
+            return v
+
+        cambios_antes_despues = {
+            campo: {"antes": _jsonable(doc.get(campo)), "despues": _jsonable(valor)}
+            for campo, valor in cambios.items()
+        }
         registrar_evento_transaccion(
             "membresia.pago_editado", id_usuario_actor=id_actor, id_gimnasio=gym_id,
-            detalle={"id_pago": str(oid), "cambios": list(cambios.keys())},
+            detalle={"id_pago": str(oid), "cambios": cambios_antes_despues},
         )
 
         actualizado = Pago(**mdb.pagos.find_one({"_id": oid}))
@@ -489,11 +525,16 @@ def eliminar_pago(id_pago):
             id_actor = int(get_jwt_identity())
         except (TypeError, ValueError):
             id_actor = None
+        _fecha_pago_doc = doc.get("fecha_pago")
         registrar_evento_transaccion(
             "membresia.pago_eliminado", id_usuario_actor=id_actor, id_gimnasio=gym_id,
             detalle={
                 "id_pago": str(oid), "id_miembro": str(doc["id_miembro"]),
                 "monto": doc.get("monto"), "tipo_pago": doc.get("tipo_pago"),
+                "metodo_pago": doc.get("metodo_pago"), "concepto": doc.get("concepto"),
+                "costo_inscripcion": doc.get("costo_inscripcion"),
+                "fecha_pago": (_fecha_pago_doc.isoformat()
+                               if hasattr(_fecha_pago_doc, "isoformat") else _fecha_pago_doc),
                 "era_el_ultimo": es_el_ultimo, "membresia_revertida": membresia_revertida,
             },
         )

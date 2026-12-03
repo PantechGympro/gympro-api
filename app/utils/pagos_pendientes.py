@@ -182,6 +182,15 @@ def activar_renovacion(mdb, id_gimnasio, miembro, *, id_membresia, nombre, durac
         "referencia": referencia or None,
         "id_membresia": id_membresia,
         "id_usuario_actor": id_usuario_actor,
+        # Antes no se guardaban (Pago.__init__ los rellenaba en memoria con
+        # "Pagado"/"renovacion" solo al reconstruir vía Pago(**doc) -- correcto
+        # para ESTE flujo (confirmacion de renovacion ya cobrada), pero un
+        # reporte que consulte Mongo directo filtrando por estos campos nunca
+        # encontraba estos documentos porque la llave ni existia. Se persisten
+        # explicitos para que el dato en Mongo no dependa de un default de
+        # Python (misma clase de bug que las fechas-string de Santa Ana).
+        "estado": "Pagado",
+        "tipo_pago": "renovacion",
     })
     return {"fecha_inicio": fecha_inicio, "fecha_fin": fecha_fin, "id_pago": pago.inserted_id}
 

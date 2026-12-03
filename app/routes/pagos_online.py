@@ -676,6 +676,12 @@ def _aplicar_membresia(tx: TransaccionPago, meta: dict) -> None:
         # el webhook de la pasarela, no un usuario de GymPro.
         "id_membresia": tm.id,
         "id_usuario_actor": None,
+        # Igual que en pagos_pendientes.py::activar_renovacion: se persisten
+        # explicitos en vez de dejar que Pago.__init__ los rellene solo en
+        # memoria al reconstruir el documento -- aqui son correctos porque la
+        # pasarela ya confirmo el cobro antes de llegar a este webhook.
+        "estado": "Pagado",
+        "tipo_pago": "renovacion",
     })
 
     # Si ese miembro tenía una solicitud de renovación por confirmar (efectivo /
