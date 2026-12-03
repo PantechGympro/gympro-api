@@ -369,7 +369,9 @@ def get_members():
             {"nombre": {"$regex": patron_insensible(search), "$options": "i"}},
         ]
         if search.isdigit():
-            condiciones.append({"id_usuario_pg": int(search)})
+            busqueda_num = int(search)
+            condiciones.append({"id_usuario_pg": busqueda_num})
+            condiciones.append({"numero_socio": busqueda_num})
         query["$or"] = condiciones
 
     total = db.miembros.count_documents(query)

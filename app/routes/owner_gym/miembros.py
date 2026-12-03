@@ -10,6 +10,7 @@ from app.utils.tenant import get_tenant_filter, require_tenant
 from app.utils.alcance import crear_asignacion
 from app.utils.capacidad import verificar_capacidad_miembro, LimiteDePlanExcedido
 from app.utils.busqueda import patron_insensible
+from app.utils.contadores import siguiente_numero_socio
 # PG — fuente de verdad desde Sprint 2
 from app.extensions import db as pg_db
 from app.models.pg.usuario import Usuario as UsuarioPG
@@ -74,7 +75,9 @@ def listar_miembros():
         # el texto es solo dígitos -- mismo criterio que ya usa
         # recepcionista_routes.py::get_members().
         if search.strip().isdigit():
-            filtro_miembros["$or"].append({"id_usuario_pg": int(search.strip())})
+            busqueda_num = int(search.strip())
+            filtro_miembros["$or"].append({"id_usuario_pg": busqueda_num})
+            filtro_miembros["$or"].append({"numero_socio": busqueda_num})
 
     skip            = (page - 1) * per_page
     total_miembros  = db.miembros.count_documents(filtro_miembros)
@@ -192,6 +195,10 @@ def crear_miembro():
             estado         = "Activo",
             foto_perfil    = foto_perfil,
         )
+        # numero_socio: propio de ESTE gimnasio (1, 2, 3...), independiente
+        # de id_usuario_pg -- ver app/utils/contadores.py.
+        nuevo_miembro.numero_socio = siguiente_numero_socio(db, gym_id)
+
         miembro_id        = nuevo_miembro.save()
         nuevo_miembro._id = miembro_id
 
@@ -201,16 +208,17 @@ def crear_miembro():
         # si falla el envío (ver enviar_credenciales_acceso: falla
         # silenciosamente), el miembro queda creado igual, solo que
         # alguien tendrá que resetearle la contraseña a mano.
-        enviar_credenciales_acceso(email, nombre, password_generada, "Miembro")
+        enviar_credenciales_acceso(email, nombre, password_generada, "Socio")
 
-        # numero_socio = id del usuario en PostgreSQL: es el "ID #n" que la
-        # UI muestra en la ficha y el que se busca en recepción / Verificar
-        # Visitante. Se devuelve aquí para que quien da el alta pueda
-        # dárselo al miembro en el momento (modal de "Miembro registrado").
+        # numero_socio: numero propio del gimnasio (1, 2, 3...), asignado
+        # arriba -- es el "ID #n" que la UI muestra en la ficha y el que se
+        # busca en recepción / Verificar Visitante. id_usuario_pg se sigue
+        # devolviendo aparte (login/roles), pero ya no se usa como "número
+        # de socio" visible.
         return jsonify({
             **nuevo_miembro.to_dict_full(),
             "id_usuario_pg": pg_usuario.id,
-            "numero_socio":  pg_usuario.id,
+            "numero_socio":  nuevo_miembro.numero_socio,
         }), 201
 
     except Exception as e:
@@ -246,7 +254,7 @@ def reenviar_credenciales_miembro(id):
     if not usuario:
         return jsonify({"error": "Este miembro no tiene una cuenta de acceso asociada"}), 400
 
-    enviado = reenviar_credenciales_acceso(usuario, "Miembro")
+    enviado = reenviar_credenciales_acceso(usuario, "Socio")
     pg_db.session.commit()
 
     if enviado:

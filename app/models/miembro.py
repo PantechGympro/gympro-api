@@ -108,6 +108,7 @@ class Miembro:
 
         return {
             "id": str(self._id) if self._id else None,
+            "numero_socio": getattr(self, "numero_socio", None),
             "nombre": nombre_usuario,
             "email": email_usuario,
             "telefono": self.telefono,
