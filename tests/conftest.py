@@ -205,6 +205,23 @@ class Fabrica:
             }).inserted_id
         return oid, uid, headers
 
+    def tipo_membresia(self, gym_id, nombre="Mensualidad Prueba", precio=500.0,
+                        duracion_meses=1, unidad_duracion="meses"):
+        """Fila real en Postgres (tipos_membresia) -- la necesita cualquier
+        prueba que pegue contra /api/pagos (registrar_pago exige un
+        TipoMembresia real, no un mock)."""
+        from app.extensions import db
+        from app.models.pg.tipo_membresia import TipoMembresia
+        with self.app.app_context():
+            tm = TipoMembresia(
+                id_gimnasio=gym_id, nombre=nombre, tipo="estandar",
+                duracion_meses=duracion_meses, unidad_duracion=unidad_duracion,
+                precio=precio, activo=True,
+            )
+            db.session.add(tm)
+            db.session.commit()
+            return tm.id
+
     def membresia(self, id_miembro, fin, estado="Activa", tipo="Mensual"):
         from app.mongo import get_db
         with self.app.app_context():

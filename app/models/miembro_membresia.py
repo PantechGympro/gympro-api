@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from bson.objectid import ObjectId
 from app.mongo import get_db
 
@@ -26,6 +28,31 @@ def _resolve_nombre_membresia(id_membresia):
         return doc["nombre"] if doc else "N/A"
     except Exception:
         return "N/A"
+
+
+def _coerce_fecha(valor):
+    """Fuerza fecha_inicio/fecha_fin a datetime real antes de persistir.
+
+    Blindaje de defensa en profundidad (dic/2026, tras la mitigacion de
+    datos en Santa Ana): 218/220 documentos de miembro_membresia tenian
+    fecha_inicio/fecha_fin guardadas como texto plano ("YYYY-MM-DD"), lo que
+    rompe cualquier query nativa por rango de fechas. El origen real estaba
+    en los callers (registrar_pago/editar_pago usaban .strftime(...) antes
+    de guardar) -- ya corregido -- pero esto cierra el punto de entrada unico
+    para que ningun caller futuro pueda reintroducir el mismo bug.
+    """
+    if valor is None or isinstance(valor, datetime):
+        return valor
+    if isinstance(valor, str):
+        s = valor.strip()
+        try:
+            if len(s) == 8:  # formato legado "YY-MM-DD"
+                p = s.split("-")
+                s = f"20{p[0]}-{p[1]}-{p[2]}"
+            return datetime.strptime(s[:10], "%Y-%m-%d")
+        except ValueError:
+            return valor  # no se pudo parsear -- se deja igual, no se oculta el error
+    return valor
 
 
 class MiembroMembresia:
@@ -60,8 +87,8 @@ class MiembroMembresia:
         data = {
             "id_miembro": self.id_miembro,
             "id_membresia": self.id_membresia,
-            "fecha_inicio": self.fecha_inicio,
-            "fecha_fin": self.fecha_fin,
+            "fecha_inicio": _coerce_fecha(self.fecha_inicio),
+            "fecha_fin": _coerce_fecha(self.fecha_fin),
             "estado": self.estado
         }
         if self._id:

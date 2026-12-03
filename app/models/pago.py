@@ -57,9 +57,10 @@ class Pago:
                 elif "id_usuario" in miembro_doc:
                     # Legacy: lookup a colección usuarios de Mongo
                     usuario_doc = db.usuarios.find_one({"_id": miembro_doc["id_usuario"]})
-                    nombre_mostrar = usuario_doc.get("nombre", "Miembro sin usuario") if usuario_doc else "Miembro sin usuario"
+                    nombre_mostrar = usuario_doc.get("nombre", "Socio sin usuario") if usuario_doc else "Socio sin usuario"
 
         return {
+            "id": str(self._id) if self._id else None,
             "id_miembro": str(self.id_miembro) if self.id_miembro else None,
             "id_entrenador": str(self.id_entrenador) if self.id_entrenador else None,
             "nombre_miembro": nombre_mostrar,
